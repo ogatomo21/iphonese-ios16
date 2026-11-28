@@ -1,0 +1,133 @@
+name: Build iPhone SE iOS 16.1 IPSW
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+
+    env:
+      OUTPUT_IPSW: iPhone_4.0_64bit_16.1_20B82_Restore.ipsw
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h
+
+          # Remove unused simulators
+          xcrun simctl shutdown all || true
+          xcrun simctl delete all || true
+          sudo xcrun simctl runtime delete all || true
+
+          # Remove unused Xcode installations
+          ACTIVE_XCODE="$(xcode-select -p)"
+          ACTIVE_XCODE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ACTIVE_XCODE")"
+
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            REAL_APP="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$app")"
+            if [[ "$ACTIVE_XCODE" != "$REAL_APP/"* ]]; then
+              sudo rm -rf "$app"
+            fi
+          done
+
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/local/share/dotnet
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches
+
+          df -h
+
+      - name: Check build environment
+        run: |
+          sw_vers
+          uname -m
+          python3 --version
+          clang --version
+          xcode-select -p
+          sudo -n true
+
+          AVAILABLE_KB=$(df -k . | awk 'NR==2 {print $4}')
+          AVAILABLE_GIB=$((AVAILABLE_KB / 1024 / 1024))
+
+          echo "Available disk space: ${AVAILABLE_GIB} GiB"
+
+          if [ "$AVAILABLE_GIB" -lt 50 ]; then
+            echo "::error::At least 50 GiB of free disk space is required."
+            exit 1
+          fi
+
+      - name: Download iPhone SE iOS 15.8.8
+        run: |
+          curl -fL --retry 5 --retry-delay 5 \
+            -o iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw \
+            "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw"
+
+      - name: Download iPhone 8 iOS 16.1
+        run: |
+          curl -fL --retry 5 --retry-delay 5 \
+            -o iPhone_4.7_P3_16.1_20B82_Restore.ipsw \
+            "https://updates.cdn-apple.com/2022FallFCS/fullrestores/012-93302/55AD63F9-AC84-4990-8CD8-4025CE5454DE/iPhone_4.7_P3_16.1_20B82_Restore.ipsw"
+
+      - name: Download iPad 5 iOS 16.1
+        run: |
+          curl -fL --retry 5 --retry-delay 5 \
+            -o iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw \
+            "https://updates.cdn-apple.com/2022FallFCS/fullrestores/012-93170/0E98AA01-052C-470B-9A14-7D610C1A97C6/iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw"
+
+      - name: Verify input files
+        run: |
+          ls -lh *.ipsw
+
+          for file in *.ipsw; do
+            unzip -tq "$file"
+          done
+
+          df -h
+
+      - name: Build custom IPSW
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x build-ipsw.sh
+          ./build-ipsw.sh 2>&1 | tee build.log
+
+      - name: Verify output
+        run: |
+          test -s "$OUTPUT_IPSW"
+          unzip -tq "$OUTPUT_IPSW"
+          shasum -a 256 "$OUTPUT_IPSW" > "$OUTPUT_IPSW.sha256"
+          ls -lh "$OUTPUT_IPSW"
+          cat "$OUTPUT_IPSW.sha256"
+
+      - name: Upload IPSW
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPhone-SE-iOS-16.1-20B82
+          path: |
+            ${{ env.OUTPUT_IPSW }}
+            ${{ env.OUTPUT_IPSW }}.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Disk usage
+        if: always()
+        run: df -h
