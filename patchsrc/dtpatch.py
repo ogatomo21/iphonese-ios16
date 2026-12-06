@@ -51,6 +51,19 @@ $DTPATCH_LZFSE), or the `lzfse` Python module if importable.
 Re-signing is not required: the restore flow used by this project
 (turdus merula) does not validate the device-tree IM4P signature,
 same as the already-replaced kernelcache.
+
+Block boundaries (v2): the stock stream is NOT one LZFSE block.
+Apple's encoder splits the 142,236-byte tree into two bvx2 blocks
+(raw 72,575 + 69,661) plus a trailing bvx$ end-of-stream marker.
+The v1 tool re-encoded the whole tree in one call, producing a
+single 142,312-byte block; the device then hung at the Apple logo
+when the restore ramdisk tried to boot (the reference decoder
+accepts the single-block stream, so the failure only showed up on
+hardware). This version therefore preserves the stock block
+structure: blocks whose raw bytes are unchanged are copied
+byte-for-byte from the stock stream, and only the block(s) touched
+by the patch are re-encoded, from exactly their own raw range.
+The trailing marker is preserved once, at the end.
 """
 
 import os
@@ -125,6 +138,140 @@ def lzfse_compress(data):
         subprocess.run([cli, "-i", src, "-o", dst, "-encode"], check=True)
         with open(dst, "rb") as f:
             return f.read()
+
+
+# ------------------------------------------------- LZFSE stream blocks
+
+EOS_MARKER = b"bvx$"
+
+
+def _strip_eos(data):
+    """Drop a trailing end-of-stream marker, if the encoder wrote one."""
+    if data.endswith(EOS_MARKER):
+        return data[:-len(EOS_MARKER)]
+    return data
+
+
+def _v2_block_size(payload, off):
+    """Total stream bytes of the bvx2 block starting at off."""
+    p0, p1, p2 = struct.unpack_from("<QQQ", payload, off + 8)
+    n_lit_pay = (p0 >> 20) & ((1 << 20) - 1)
+    n_lmd_pay = (p1 >> 40) & ((1 << 20) - 1)
+    header_size = p2 & 0xFFFFFFFF
+    total = header_size + n_lit_pay + n_lmd_pay
+    if total <= 0 or off + total > len(payload):
+        die("implausible bvx2 block size %d at offset %d" % (total, off))
+    return total
+
+
+def _block_size(payload, off):
+    """Total stream bytes of the block starting at off."""
+    magic = payload[off:off + 4]
+    if magic == b"bvx2":
+        return _v2_block_size(payload, off)
+    if magic == b"bvxn":  # LZVN: magic, n_raw(4), n_payload(4)
+        n_pay = struct.unpack_from("<I", payload, off + 8)[0]
+        return 12 + n_pay
+    if magic == b"bvx-":  # uncompressed: magic, n_raw(4), then raw bytes
+        n_raw = struct.unpack_from("<I", payload, off + 4)[0]
+        return 8 + n_raw
+    die("unsupported LZFSE block magic %r at offset %d" % (magic, off))
+
+
+def _block_n_raw(payload, off):
+    """Raw (decompressed) byte count of the block starting at off."""
+    magic = payload[off:off + 4]
+    if magic in (b"bvx2", b"bvxn", b"bvx-"):
+        return struct.unpack_from("<I", payload, off + 4)[0]
+    die("unsupported LZFSE block magic %r at offset %d" % (magic, off))
+
+
+def lzfse_split(payload):
+    """Split an LZFSE stream into (blocks, trailing).
+
+    blocks: list of (raw_start, raw_len, compressed_bytes).
+    trailing: bytes after the last block (e.g. the bvx$ marker).
+    """
+    blocks = []
+    off = 0
+    raw_off = 0
+    while off < len(payload):
+        if payload[off:off + 4] == EOS_MARKER:
+            return blocks, payload[off:]
+        size = _block_size(payload, off)
+        n_raw = _block_n_raw(payload, off)
+        blocks.append((raw_off, n_raw, payload[off:off + size]))
+        off += size
+        raw_off += n_raw
+    return blocks, b""
+
+
+def _first_diff(a, b):
+    n = min(len(a), len(b))
+    for i in range(n):
+        if a[i] != b[i]:
+            return i
+    return n
+
+
+def _common_suffix_len(a, b):
+    n = 0
+    while (n < len(a) and n < len(b)
+           and a[len(a) - 1 - n] == b[len(b) - 1 - n]):
+        n += 1
+    return n
+
+
+def rebuild_payload(payload, adt, patched):
+    """Rebuild the LZFSE payload for the patched ADT, preserving the
+    stock stream's block boundaries. Blocks whose raw bytes are
+    unchanged (and unshifted) are copied byte-for-byte; only blocks
+    touched by the patch are re-encoded, from exactly their own raw
+    range. Returns the new payload bytes."""
+    if patched == adt:
+        return payload
+    blocks, trailing = lzfse_split(payload)
+    if not blocks:
+        die("no LZFSE blocks found in payload")
+    total_raw = sum(n for _, n, _ in blocks)
+    if total_raw != len(adt):
+        die("block raw total %d != ADT size %d" % (total_raw, len(adt)))
+
+    first_diff = _first_diff(adt, patched)
+    # Insertion point in old coordinates: everything after it is the
+    # unchanged tail, shifted by the length delta.
+    delta = len(patched) - len(adt)
+    ins = len(adt) - _common_suffix_len(adt, patched)
+
+    # Which block holds the insertion (the last block, if it is at the
+    # very end of the tree).
+    ins_idx = None
+    for i, (raw_start, raw_len, _) in enumerate(blocks):
+        if raw_start <= ins < raw_start + raw_len:
+            ins_idx = i
+            break
+    if ins_idx is None:
+        ins_idx = len(blocks) - 1
+
+    out = bytearray()
+    shift = 0
+    for i, (raw_start, raw_len, comp) in enumerate(blocks):
+        new_start = raw_start + shift
+        new_len = raw_len + (delta if i == ins_idx else 0)
+        new_raw = patched[new_start:new_start + new_len]
+        if len(new_raw) != new_len:
+            die("patched ADT truncated inside block at raw %d" % raw_start)
+        if raw_start + raw_len <= first_diff:
+            # Entirely before the first changed byte: identical and
+            # unshifted, keep Apple's exact compressed bytes.
+            out += comp
+        else:
+            enc = _strip_eos(lzfse_compress(new_raw))
+            out += enc
+        if i == ins_idx:
+            shift = delta
+    out += trailing
+    return bytes(out)
 
 
 # ---------------------------------------------------------------- IM4P (DER)
@@ -408,14 +555,32 @@ def main(argv):
     elements, payload = im4p_unwrap(im4p)
     adt = lzfse_decompress(payload)
     patched = patch_adt(adt)
-    new_payload = lzfse_compress(patched)
+    if patched == adt:
+        # Already patched (or nothing to do): write an unchanged copy.
+        with open(argv[2], "wb") as f:
+            f.write(im4p)
+        print("dtpatch: wrote %s (%d bytes, unchanged)" % (argv[2], len(im4p)))
+        return 0
+    new_payload = rebuild_payload(payload, adt, patched)
     # Round-trip check of the compression backend before writing anything.
     if lzfse_decompress(new_payload) != patched:
         die("LZFSE round-trip check failed; output not written")
+    # Block-structure check: unchanged blocks must survive byte-for-byte.
+    old_blocks, _ = lzfse_split(payload)
+    new_blocks, new_trailing = lzfse_split(new_payload)
+    if len(new_blocks) != len(old_blocks):
+        die("block count changed: %d -> %d"
+            % (len(old_blocks), len(new_blocks)))
+    if sum(n for _, n, _ in new_blocks) != len(patched):
+        die("new block raw total != patched ADT size")
+    for (os_, ol, oc), (ns, nl, nc) in zip(old_blocks, new_blocks):
+        if os_ + ol <= _first_diff(adt, patched) and oc != nc:
+            die("unchanged block at raw %d was re-encoded" % os_)
     out = im4p_wrap(elements, new_payload)
     with open(argv[2], "wb") as f:
         f.write(out)
-    print("dtpatch: wrote %s (%d bytes, was %d)" % (argv[2], len(out), len(im4p)))
+    print("dtpatch: wrote %s (%d bytes, was %d; %d LZFSE blocks)"
+          % (argv[2], len(out), len(im4p), len(new_blocks)))
     return 0
 
 
