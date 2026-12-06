@@ -37,19 +37,19 @@ jobs:
           # number and build number here; the build step feeds the number
           # to the script on stdin.
           case "$IOS_VERSION" in
-            16.1) OPTION_NUM=1; BUILD=20B82 ;;
-            16.2) OPTION_NUM=2; BUILD=20C65 ;;
-            16.3) OPTION_NUM=3; BUILD=20D47 ;;
-            16.4) OPTION_NUM=4; BUILD=20E247 ;;
-            16.5) OPTION_NUM=5; BUILD=20F66 ;;
-            16.6) OPTION_NUM=6; BUILD=20G75 ;;
+            16.1) OPTION_NUM=1; IOS_BUILD=20B82 ;;
+            16.2) OPTION_NUM=2; IOS_BUILD=20C65 ;;
+            16.3) OPTION_NUM=3; IOS_BUILD=20D47 ;;
+            16.4) OPTION_NUM=4; IOS_BUILD=20E247 ;;
+            16.5) OPTION_NUM=5; IOS_BUILD=20F66 ;;
+            16.6) OPTION_NUM=6; IOS_BUILD=20G75 ;;
             *) echo "::error::Unsupported iOS version: $IOS_VERSION"; exit 1 ;;
           esac
 
           {
             echo "OPTION_NUM=$OPTION_NUM"
-            echo "BUILD=$BUILD"
-            echo "OUTPUT_IPSW=iPhone_4.0_64bit_${IOS_VERSION}_${BUILD}_Restore.ipsw"
+            echo "IOS_BUILD=$IOS_BUILD"
+            echo "OUTPUT_IPSW=iPhone_4.0_64bit_${IOS_VERSION}_${IOS_BUILD}_Restore.ipsw"
           } >> "$GITHUB_ENV"
 
       - name: Cache build tools (bin/)
@@ -194,7 +194,7 @@ jobs:
       - name: Upload IPSW
         uses: actions/upload-artifact@v4
         with:
-          name: iPhone-SE-iOS-${{ inputs.ios_version }}-${{ env.BUILD }}
+          name: iPhone-SE-iOS-${{ inputs.ios_version }}-${{ env.IOS_BUILD }}
           path: |
             ${{ env.OUTPUT_IPSW }}
             ${{ env.OUTPUT_IPSW }}.sha256
