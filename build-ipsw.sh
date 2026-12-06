@@ -78,38 +78,118 @@ setup_tools() (
 
 setup_tools
 
-if [[ ! -f iPhone_4.7_P3_16.1_20B82_Restore.ipsw ]]; then
-	echo "iPhone 8 iOS 16.1 IPSW does not exist in the script directory!"
-	exit 1
-elif [[ ! -f iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw ]]; then
-	echo "iPad 5 iOS 16.1 IPSW does not exist in the script directory!"
-	exit 1
-elif [[ ! -f iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw ]]; then
-	echo "iPhone SE iOS 15.8.8 IPSW does not exist in the script directory!"
-	exit 1
-fi
+echo "Which iOS version would you like to make custom IPSW for?"
+echo "1. iOS 16.1"
+echo "2. iOS 16.2"
+echo "3. iOS 16.3"
+echo "4. iOS 16.4"
+echo "5. iOS 16.5"
+echo "6. iOS 16.6"
+read -p "Please input an option (1-6): " option_se_version
 
 SE_IPSW="iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw"
-IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw"
-IPHONE_IPSW="iPhone_4.7_P3_16.1_20B82_Restore.ipsw"
+if [[ $option_se_version == 1 ]]; then
+    CUSTOM_IPSW="iPhone_4.0_64bit_16.1_20B82_Restore.ipsw"
+    IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw"
+    IPHONE_IPSW="iPhone_4.7_P3_16.1_20B82_Restore.ipsw"
+    FS_NAME_IPHONE="078-65562-105.dmg"
+    CRYPTEX_NAME_IPHONE="078-65022-105.dmg"
+    FS_NAME_IPAD="078-65701-105.dmg"
+    CRYPTEX_OS_NAME_IPAD="078-64804-105.dmg"
+    CRYPTEX_APP_NAME_IPAD="078-64825-107.dmg"
+    RAMDISK_NAME="078-64668-109.dmg"
+    VERS="16.1"
+    BUILD="20B82"
+elif [[ $option_se_version == 2 ]]; then
+    CUSTOM_IPSW="iPhone_4.0_64bit_16.2_20C65_Restore.ipsw"
+    IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.2_20C65_Restore.ipsw"
+    IPHONE_IPSW="iPhone_4.7_P3_16.2_20C65_Restore.ipsw"
+    FS_NAME_IPHONE="078-98195-079.dmg"
+    CRYPTEX_NAME_IPHONE="078-98222-081.dmg"
+    FS_NAME_IPAD="078-98418-079.dmg"
+    CRYPTEX_OS_NAME_IPAD="078-98595-081.dmg"
+    CRYPTEX_APP_NAME_IPAD="078-98778-084.dmg"
+    RAMDISK_NAME="078-98268-085.dmg"
+    VERS="16.2"
+    BUILD="20C65"
+elif [[ $option_se_version == 3 ]]; then
+    CUSTOM_IPSW="iPhone_4.0_64bit_16.3_20D47_Restore.ipsw"
+    IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.3_20D47_Restore.ipsw"
+    IPHONE_IPSW="iPhone_4.7_P3_16.3_20D47_Restore.ipsw"
+    FS_NAME_IPHONE="098-25065-056.dmg"
+    CRYPTEX_NAME_IPHONE="098-24286-063.dmg"
+    FS_NAME_IPAD="098-25292-057.dmg"
+    CRYPTEX_OS_NAME_IPAD="098-25235-063.dmg"
+    CRYPTEX_APP_NAME_IPAD="098-24753-064.dmg"
+    RAMDISK_NAME="098-24771-064.dmg"
+    VERS="16.3"
+    BUILD="20D47"
+elif [[ $option_se_version == 4 ]]; then
+    CUSTOM_IPSW="iPhone_4.0_64bit_16.4_20E247_Restore.ipsw"
+    IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.4_20E246_Restore.ipsw"
+    IPHONE_IPSW="iPhone_4.7_P3_16.4_20E247_Restore.ipsw"
+    FS_NAME_IPHONE="078-43336-268.dmg"
+    CRYPTEX_NAME_IPHONE="078-43326-284.dmg"
+    FS_NAME_IPAD="078-23717-320.dmg"
+    CRYPTEX_OS_NAME_IPAD="078-23818-344.dmg"
+    CRYPTEX_APP_NAME_IPAD="078-23664-378.dmg"
+    RAMDISK_NAME="078-23800-378.dmg"
+    VERS="16.4"
+    BUILD="20E247"
+elif [[ $option_se_version == 5 ]]; then
+    CUSTOM_IPSW="iPhone_4.0_64bit_16.5_20F66_Restore.ipsw"
+    IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.5_20F66_Restore.ipsw"
+    IPHONE_IPSW="iPhone_4.7_P3_16.5_20F66_Restore.ipsw"
+    FS_NAME_IPHONE="096-04255-077.dmg"
+    CRYPTEX_NAME_IPHONE="096-03515-078.dmg"
+    FS_NAME_IPAD="096-04148-077.dmg"
+    CRYPTEX_OS_NAME_IPAD="096-04348-078.dmg"
+    CRYPTEX_APP_NAME_IPAD="096-03536-083.dmg"
+    RAMDISK_NAME="096-03566-084.dmg"
+    VERS="16.5"
+    BUILD="20F66"
+elif [[ $option_se_version == 6 ]]; then
+    CUSTOM_IPSW="iPhone_4.0_64bit_16.6_20G75_Restore.ipsw"
+    IPAD_IPSW="iPad_64bit_TouchID_ASTC_16.6_20G75_Restore.ipsw"
+    IPHONE_IPSW="iPhone_4.7_P3_16.6_20G75_Restore.ipsw"
+    FS_NAME_IPHONE="096-57051-079.dmg"
+    CRYPTEX_NAME_IPHONE="096-56798-079.dmg"
+    FS_NAME_IPAD="096-56598-079.dmg"
+    CRYPTEX_OS_NAME_IPAD="096-57766-079.dmg"
+    CRYPTEX_APP_NAME_IPAD="096-57613-080.dmg"
+    RAMDISK_NAME="096-57758-079.dmg"
+    VERS="16.6"
+    BUILD="20G75"
+fi
 
-if [[ -f iPhone_4.0_64bit_16.1_20B82_Restore.ipsw ]]; then
-	echo "Custom iPhone SE iOS 16.1 IPSW already exists"
-	echo "Tether restore this IPSW with turdus merula: https://sep.lol"
-	exit 0
+if [[ ! -f $IPHONE_IPSW ]]; then
+    echo "iPhone 8 iOS $VERS IPSW does not exist in the script directory!"
+    exit 1
+elif [[ ! -f $IPAD_IPSW ]]; then
+    echo "iPad 5 iOS $VERS IPSW does not exist in the script directory!"
+    exit 1
+elif [[ ! -f $SE_IPSW ]]; then
+    echo "iPhone SE iOS 15.8.8 IPSW does not exist in the script directory!"
+    exit 1
+fi
+
+if [[ -f $CUSTOM_IPSW ]]; then
+    echo "Custom iPhone SE iOS 16.1 IPSW already exists"
+    echo "Tether restore this IPSW with turdus merula: https://sep.lol"
+    exit 0
 else
-	echo "Custom restore IPSW does not exist, creating a new one"
+    echo "Custom restore IPSW does not exist, creating a new one"
 fi
 
 unzip $SE_IPSW -d tmp1
 unzip $IPHONE_IPSW -d tmp2
-rm -rf tmp2/078-65022-105.dmg
+rm -rf tmp2/$CRYPTEX_NAME_IPHONE
 mkdir -p work
-./bin/img4 -i tmp2/Firmware/078-65562-105.dmg.trustcache -o work/trustcache.raw
+./bin/img4 -i tmp2/Firmware/$FS_NAME_IPHONE.trustcache -o work/trustcache.raw
 curl -L -o work/template.dmg https://github.com/pwnerblu/extra-resources-ipad1/releases/download/1.0/template.dmg
-hdiutil resize -size 11500m work/template.dmg
+hdiutil resize -size 12000m work/template.dmg
 hdiutil attach tmp1/098-68807-067.dmg -mountpoint rootfs15
-hdiutil attach tmp2/078-65562-105.dmg -mountpoint rootfs16base
+hdiutil attach tmp2/$FS_NAME_IPHONE -mountpoint rootfs16base
 sudo hdiutil attach work/template.dmg -mountpoint rootfs16
 sudo diskutil enableOwnership rootfs16
 sudo mount -urw rootfs16
@@ -153,9 +233,9 @@ sudo cp -v work/backboardd.patch rootfs16/usr/libexec/backboardd
 sudo chmod 755 rootfs16/usr/libexec/backboardd
 sudo chown root:wheel rootfs16/usr/libexec/backboardd
 unzip $IPAD_IPSW -d tmp3
-hdiutil attach tmp3/078-65701-105.dmg -mountpoint rootfs16ipad
-hdiutil attach tmp3/078-64804-105.dmg -mountpoint cryptexOS
-hdiutil attach tmp3/078-64825-107.dmg -mountpoint cryptexApp
+hdiutil attach tmp3/$FS_NAME_IPAD -mountpoint rootfs16ipad
+hdiutil attach tmp3/$CRYPTEX_OS_NAME_IPAD -mountpoint cryptexOS
+hdiutil attach tmp3/$CRYPTEX_APP_NAME_IPAD -mountpoint cryptexApp
 # Hm alright. Let's prep some kernel patching here.
 ./bin/img4 -i tmp3/kernelcache.release.ipad6f -o work/kernel.raw
 ./bin/img4 -i tmp1/kernelcache.release.iphone8b -o work/kernel-SE.raw
@@ -205,20 +285,29 @@ done
 
 hdiutil detach rootfs16ipad
 rm -rf tmp2
-rm -rf tmp3/078-65701-105.dmg
-rm -rf tmp3/078-64804-105.dmg
-rm -rf tmp3/078-64825-107.dmg
+rm -rf tmp3/$FS_NAME_IPAD
+rm -rf tmp3/$CRYPTEX_OS_NAME_IPAD
+rm -rf tmp3/$CRYPTEX_APP_NAME_IPAD
 # Patch DSC. Needed for multiple functionality fixes. -H writes the new
 # ad-hoc CDHash of every CodeDirectory in the subcache so we can feed them
 # straight into the trust cache below.
-./bin/dscpatch rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.05 work/dyld05 -H work/dyld05.cdhash
-sudo mv -v work/dyld05 rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.05
-./bin/dscpatch rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.09 work/dyld09 -H work/dyld09.cdhash
-sudo mv -v work/dyld09 rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.09
-./bin/dscpatch rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.11 work/dyld11 -H work/dyld11.cdhash
-sudo mv -v work/dyld11 rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.11
-./bin/dscpatch rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.13 work/dyld13 -H work/dyld13.cdhash
-sudo mv -v work/dyld13 rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.13
+# Target images move between subcaches across cache layouts.
+DSC_SUBCACHES=(05 07 09 11 13 29)
+if [[ "$VERS" == 16.2 ]]; then
+    DSC_SUBCACHES=(05 07 09 11 13 31)
+elif [[ "$VERS" == 16.3 ]]; then
+    DSC_SUBCACHES=(07 09 11 13 33)
+elif [[ "$VERS" == 16.4 || "$VERS" == 16.5 || "$VERS" == 16.6 ]]; then
+    DSC_SUBCACHES=(05 09 11 13 31)
+fi
+DSC_CDHASH_ARGS=()
+for DSC_SUBCACHE in "${DSC_SUBCACHES[@]}"; do
+    ./bin/dscpatch "rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.$DSC_SUBCACHE" \
+        "work/dyld$DSC_SUBCACHE" -H "work/dyld$DSC_SUBCACHE.cdhash"
+    sudo mv -v "work/dyld$DSC_SUBCACHE" \
+        "rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.$DSC_SUBCACHE"
+    DSC_CDHASH_ARGS+=(-H "work/dyld$DSC_SUBCACHE.cdhash")
+done
 sudo chown root:wheel rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64*
 sudo chmod 755 rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64*
 
@@ -234,14 +323,14 @@ sudo chmod 755 rootfs16/System/Library/Caches/com.apple.dyld/dyld_shared_cache_a
 # Merge the iPad cryptex trust caches wholesale: each already carries the
 # CDHashes for every Mach-O inside that cryptex tree, so we avoid rehashing
 # thousands of untouched binaries.
-if [[ -f tmp3/Firmware/078-64804-105.dmg.trustcache ]]; then
-    ./bin/img4 -i tmp3/Firmware/078-64804-105.dmg.trustcache -o work/cryptexOS.trustcache
+if [[ -f tmp3/Firmware/$CRYPTEX_OS_NAME_IPAD.trustcache ]]; then
+    ./bin/img4 -i tmp3/Firmware/$CRYPTEX_OS_NAME_IPAD.trustcache -o work/cryptexOS.trustcache
     ./bin/tcrawappend work/trustcache.raw -m work/cryptexOS.trustcache
 else
     echo "warning: iPad OS cryptex trust cache missing; cryptex Mach-O hashes will not be merged" >&2
 fi
-if [[ -f tmp3/Firmware/078-64825-107.dmg.trustcache ]]; then
-    ./bin/img4 -i tmp3/Firmware/078-64825-107.dmg.trustcache -o work/cryptexApp.trustcache
+if [[ -f tmp3/Firmware/$CRYPTEX_APP_NAME_IPAD.trustcache ]]; then
+    ./bin/img4 -i tmp3/Firmware/$CRYPTEX_APP_NAME_IPAD.trustcache -o work/cryptexApp.trustcache
     ./bin/tcrawappend work/trustcache.raw -m work/cryptexApp.trustcache
 else
     echo "warning: iPad App cryptex trust cache missing; cryptex Mach-O hashes will not be merged" >&2
@@ -276,11 +365,7 @@ if [[ -s work/trust_macho.list ]]; then
 fi
 
 # dyld subcache CDHashes (produced above via dscpatch -H).
-./bin/tcrawappend work/trustcache.raw -f 1 \
-    -H work/dyld05.cdhash \
-    -H work/dyld09.cdhash \
-    -H work/dyld11.cdhash \
-    -H work/dyld13.cdhash
+./bin/tcrawappend work/trustcache.raw -f 1 "${DSC_CDHASH_ARGS[@]}"
 
 ./bin/img4 -i work/trustcache.raw -o tmp1/Firmware/098-68807-067.dmg.trustcache -A -T trst
 # All done with the iPad stuff.
@@ -291,7 +376,7 @@ asr imagescan --source tmp1/098-68807-067.dmg
 # Patch restore ramdisk and prep restores, copy iPad 5 SEPfw
 cp -v tmp3/Firmware/all_flash/sep-firmware.j72t.RELEASE.im4p tmp1/Firmware/all_flash/sep-firmware.n69.RELEASE.im4p
 cp -v tmp3/Firmware/all_flash/sep-firmware.j72s.RELEASE.im4p tmp1/Firmware/all_flash/sep-firmware.n69u.RELEASE.im4p
-./bin/img4 -i tmp3/078-64668-109.dmg -o work/ramdisk.raw
+./bin/img4 -i tmp3/$RAMDISK_NAME -o work/ramdisk.raw
 rm -rf tmp3
 # bbupdate fix
 ./bin/apfs-tool work/ramdisk.raw extract usr/lib/libTelephonyUtilDynamic.dylib work/libTelephonyUtilDynamic.dylib
@@ -317,12 +402,12 @@ rm -rf tmp3
 ./bin/img4 -i work/iBoot.patch -o tmp1/Firmware/all_flash/iBoot.n69.RELEASE.im4p -A -T ibot
 ./bin/img4 -i work/iBoot-n69u.patch -o tmp1/Firmware/all_flash/iBoot.n69u.RELEASE.im4p -A -T ibot
 rm -rf work
-sudo plutil -replace ProductBuildVersion -string 20B82 tmp1/BuildManifest.plist
-sudo plutil -replace ProductVersion -string 16.1 tmp1/BuildManifest.plist
+sudo plutil -replace ProductBuildVersion -string $BUILD tmp1/BuildManifest.plist
+sudo plutil -replace ProductVersion -string $VERS tmp1/BuildManifest.plist
 #sudo plutil -replace BuildIdentities.0.Manifest.KernelCache.Info.Path -string kernelcache.release.iphone8c tmp1/BuildManifest.plist
 #sudo plutil -replace BuildIdentities.1.Manifest.KernelCache.Info.Path -string kernelcache.release.iphone8c tmp1/BuildManifest.plist
 cd tmp1 
-zip -0 -r ../iPhone_4.0_64bit_16.1_20B82_Restore.ipsw *
+zip -0 -r ../$CUSTOM_IPSW *
 cd ..
 rm -rf "tmp1"
 echo "Restore bundle is created. You can restore it via turdus merula (https://sep.lol)"

@@ -6,7 +6,7 @@
  * Raw little-endian ARM64 prelinked Mach-O only. No UUID checks, donor files,
  * kernel addresses or file offsets. All sites are discovered within the PMU
  * kext using masked instruction signatures and register descriptor patterns.
- * Signatures were derived from the supplied 16.1 iPad5 kernel. Other builds
+ * Signatures cover the supplied 16.1–16.4 iPad5 kernels. Other builds
  * must satisfy every signature; this is NOT a claim of universal 16.x support.
  * See PMU-NOTES.md for scope, evidence, limitations and hardware validation.
  */
@@ -937,6 +937,32 @@ static const Word sig69[] = {
     {0x9ba82abcu, 0xffffffffu},
     {0x34000016u, 0xff00001fu},
 };
+/* 16.4 schedules the PMU initialization store after the address ADD. */
+static const Word sig43_16_4[] = {
+ {0x90000002u,0x9f00001fu},{0x91000042u,0xffc003ffu},
+ {0xaa1303e0u,~0u},{0x52803801u,~0u},{0x528003c3u,~0u},
+ {0xd63f0100u,~0u},{0xa9077fffu,~0u},{0x91084275u,~0u},{0xf90043ffu,~0u}
+};
+/* 16.4 materializes the option bit before comparing the LDO mode, then
+ * uses CBZ instead of TBZ. Keep the interleaved AND, patch the same mask
+ * values, and restore a bit-test at the shared option entry for the debug
+ * path, which reaches that entry without executing the new AND. */
+static const Word ldo_16_4_sig[] = {
+ {0x5280001bu,~0u},{0x79400f99u,~0u},{0xf940d660u,~0u},
+ {0x94000000u,0xfc000000u},{0x121d7aa8u,~0u},{0x120002f7u,~0u},
+ {0x7100051fu,~0u},{0x54000001u,0xff00001fu},
+ {0x34000017u,0xff00001fu},{0x52800188u,~0u}
+};
+static const struct {
+ size_t rule;const Word *sig;size_t count,at;
+} variants_16_4[]={
+ {43,sig43_16_4,COUNT(sig43_16_4),4},
+ {63,ldo_16_4_sig,COUNT(ldo_16_4_sig),4},
+ {64,ldo_16_4_sig,COUNT(ldo_16_4_sig),6},
+ {65,ldo_16_4_sig,COUNT(ldo_16_4_sig),7},
+ {68,ldo_16_4_sig,COUNT(ldo_16_4_sig),8},
+};
+static unsigned char selected_16_4[70];
 static Rule rules[] = {
     {"GPIO geometry / transfer", sig0, COUNT(sig0), 4, 0x7101501fu, 1, 0},
     {"GPIO geometry / transfer", sig1, COUNT(sig1), 4, 0x52812c81u, 1, 0},
@@ -1015,6 +1041,7 @@ static const Jump jumps[] = {
     {62, 68, 0},
     {65, 60, 0},
 };
+_Static_assert(COUNT(rules)==COUNT(selected_16_4),"PMU variant-selection dimensions");
 #define LDO_REFERENCE_RULE 69
 static const unsigned char ldo_before[] = {
     0xb0,0x04,0x05,0xff,0xff,0x00,0x00,0x21,0x0b,0x03,0x01,0x00,
@@ -1088,20 +1115,30 @@ static const unsigned char ldo_after[] = {
 };
 static void discover_rules(size_t start,size_t size) {
     for (size_t i=0;i<COUNT(rules);i++) {
-        Rule *r=&rules[i]; size_t hits=0;
-        if (r->count>size/4 || r->at>=r->count) fail("bad signature dimensions");
-        for (size_t j=0;j<=size-r->count*4;j+=4) {
-            size_t k;
-            for (k=0;k<r->count;k++)
-                if ((r32(start+j+4*k)&r->sig[k].mask)!=r->sig[k].value) break;
-            if (k==r->count) {r->found=start+j+4*r->at;hits++;}
+        Rule *r=&rules[i];size_t hits=0;
+        /* Count all complete alternatives together. A recognizable old
+         * window plus a new window is ambiguous, not permission to patch both. */
+        for(size_t candidate=0;candidate<=COUNT(variants_16_4);candidate++) {
+            const Word *sig=r->sig;size_t count=r->count,at=r->at;
+            if(candidate) {
+                size_t v=candidate-1;
+                if(variants_16_4[v].rule!=i)continue;
+                sig=variants_16_4[v].sig;count=variants_16_4[v].count;at=variants_16_4[v].at;
+            }
+            if(count>size/4 || at>=count)fail("bad signature dimensions");
+            for(size_t j=0;j<=size-count*4;j+=4) {
+                size_t k=0;
+                for(;k<count;k++)if((r32(start+j+4*k)&sig[k].mask)!=sig[k].value)break;
+                if(k==count){r->found=start+j+4*at;selected_16_4[i]=candidate!=0;hits++;}
+            }
         }
-        if (hits!=1) {
+        if(hits!=1) {
             fprintf(stderr,"pmuhax: rule %zu (%s): expected 1 match, got %zu; no output\n",i,r->name,hits);
             exit(1);
         }
     }
 }
+
 static uint64_t adrp_add(size_t at,uint64_t pc) {
     uint32_t a=r32(at),b=r32(at+4);
     if ((a&0x9f000000)!=0x90000000 || (b&0xffc00000)!=0x91000000 ||
@@ -1111,6 +1148,20 @@ static uint64_t adrp_add(size_t at,uint64_t pc) {
     return (pc&~UINT64_C(4095))+(uint64_t)(imm*4096)+((b>>10)&4095);
 }
 static void prepare_jumps(void) {
+    if(selected_16_4[63] || selected_16_4[64] || selected_16_4[65] || selected_16_4[68]) {
+        if(!selected_16_4[63] || !selected_16_4[64] || !selected_16_4[65] || !selected_16_4[68] ||
+           rules[64].found!=rules[63].found+8 || rules[65].found!=rules[63].found+12 ||
+           rules[68].found!=rules[63].found+16)fail("inconsistent 16.4 LDO option layout");
+        uint32_t cbz=r32(rules[68].found),bne=r32(rules[65].found);
+        int64_t d=(cbz>>5)&0x7ffff,other=(bne>>5)&0x7ffff;
+        if(d&(1<<18))d-=1<<19;
+        if(other&(1<<18))other-=1<<19;
+        if((cbz&0xff00001f)!=0x34000017 ||
+           (int64_t)rules[68].found+d*4!=(int64_t)rules[65].found+other*4 ||
+           d<-(1<<13) || d>=(1<<13))fail("16.4 LDO option branch topology differs");
+        rules[68].replacement=0x36000017u|(((uint32_t)d&0x3fff)<<5);
+        rules[68].change=1;
+    }
     for (size_t i=0;i<COUNT(jumps);i++) {
         const Jump *j=&jumps[i]; Rule *s=&rules[j->source],*t=&rules[j->target];
         int64_t d=(int64_t)t->found-(int64_t)s->found;

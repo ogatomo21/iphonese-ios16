@@ -1,8 +1,9 @@
 /* Pattern-based iOS16 ARM64 DSC subcache patcher.
  * cc -std=c11 -O2 -Wall -Wextra -Wpedantic dscpatch.c -o dscpatch
  * ./dscpatch input-cache-or-subcache output-patched
- * Auto-detects supported images. RFS .13 needs sibling .05.
- * PhotosFormats uses a 20B82-specific CFString anchor in .27.dylddata.
+ * Auto-detects supported images. RFS .13 needs matching sibling .05/.07.
+ * PhotosFormats validates build-specific CFString anchors in .27/.29.dylddata.
+ * Reviewed layouts: iOS 16.1 (20B82), 16.2 (20C65) 16.3 (20D47) and the supplied 16.4/16.5/16.6 cache sets.
  * Native macOS build uses CommonCrypto for CodeDirectory SHA-256 validation.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -21,6 +22,23 @@ typedef struct {uint64_t va,size,off;uint32_t prot;} Mapping;
 typedef struct {size_t header,header_end;uint64_t va,text_end;size_t code,code_size;} Image;
 static unsigned char *b;static size_t length;static Mapping maps[64];static size_t nm;
 static void die(const char *s){fprintf(stderr,"dscpatch: %s\n",s);exit(1);}
+/* The address-based hooks below require a reviewed subcache UUID. */
+static int cache_16_2(unsigned suffix){
+ static const struct {unsigned suffix;unsigned char uuid[16];} ids[]={
+  {5,{0x14,0x53,0x83,0xc4,0x62,0xc6,0x30,0x1c,0x83,0x2e,0xd9,0xbe,0xfb,0x8b,0xe7,0x84}},
+  {7,{0x9e,0xa2,0x52,0xaa,0xdf,0x5c,0x31,0xcd,0x8a,0xd4,0xc1,0x7d,0x9a,0x8c,0x2a,0x33}},
+  {9,{0x28,0x4c,0x7e,0x88,0xbc,0x4a,0x33,0x5c,0x91,0x35,0x64,0x7b,0xfd,0x21,0x09,0x86}},
+  {11,{0x1a,0xfd,0x0b,0x95,0x0f,0xec,0x31,0x26,0x97,0x87,0x50,0x5b,0x7a,0xef,0xd6,0x9e}},
+  {31,{0x32,0x53,0xa5,0x6f,0x97,0x96,0x33,0xdb,0xa0,0x51,0x46,0x5b,0x5c,0xf5,0xb2,0x0f}},
+ };
+ for(size_t i=0;i<N(ids);i++)if(ids[i].suffix==suffix)return !memcmp(b+88,ids[i].uuid,16);
+ return 0;
+}
+#include "dscpatch-16.3.h"
+#include "dscpatch-16.4.h"
+#include "dscpatch-16.5.h"
+#include "dscpatch-16.6.h"
+
 static int fits(uint64_t o,uint64_t n){return o<=length&&n<=length-o;}
 static uint32_t u32(size_t p){if(!fits(p,4))die("truncated field");return (uint32_t)b[p]|(uint32_t)b[p+1]<<8|(uint32_t)b[p+2]<<16|(uint32_t)b[p+3]<<24;}
 static uint64_t u64(size_t p){return u32(p)|(uint64_t)u32(p+4)<<32;}
@@ -83,6 +101,25 @@ static const Word nano_sig[] = {
 {0x910003ffu,0xffc003ffu},
 {0x14000000u,0xfc000000u},
 };
+static const Word nano_sig_16_2[] = {
+{0x94000000u,0xfc000000u},
+{0x90000002u,0x9f00001fu},
+{0x91000042u,0xffc003ffu},
+{0xf90007e0u,0xffffffffu},
+{0x94000000u,0xfc000000u},
+{0x36000060u,0xffffffffu},
+{0x52800020u,0xffffffffu},
+{0x14000000u,0xfc000000u},
+{0x90000000u,0x9f00001fu},
+{0x91000000u,0xffc003ffu},
+{0x94000000u,0xfc000000u},
+{0x90000008u,0x9f00001fu},
+{0x393a6100u,0xffffffffu},
+{0xf94007e0u,0xffffffffu},
+{0xa9417bfdu,0xffffffffu},
+{0x910003ffu,0xffc003ffu},
+{0x14000000u,0xfc000000u},
+};
 static const Word sleep_entry_sig[] = {
 {0xd105c3ffu,0xffffffffu},
 {0xa9116ffcu,0xffffffffu},
@@ -101,6 +138,24 @@ static const Word sleep_entry_sig[] = {
 {0x37000f40u,0xffffffffu},
 {0x91000275u,0xffc003ffu},
 };
+static const Word sleep_entry_sig_16_2[] = {
+{0xd105c3ffu,0xffffffffu},
+{0xa9116ffcu,0xffffffffu},
+{0xa91267fau,0xffffffffu},
+{0xa9135ff8u,0xffffffffu},
+{0xa91457f6u,0xffffffffu},
+{0xa9154ff4u,0xffffffffu},
+{0xa9167bfdu,0xffffffffu},
+{0x910003fdu,0xffc003ffu},
+{0xaa0003f3u,0xffffffffu},
+{0x90000008u,0x9f00001fu},
+{0xf9400d08u,0xffffffffu},
+{0xf9400108u,0xffffffffu},
+{0xf81983a8u,0xffffffffu},
+{0x94000000u,0xfc000000u},
+{0x37000f40u,0xffffffffu},
+{0x91000275u,0xffc003ffu},
+};
 static const Word sleep_target_sig[] = {
 {0xd10203ffu,0xffffffffu},
 {0xa90557f6u,0xffffffffu},
@@ -110,6 +165,26 @@ static const Word sleep_target_sig[] = {
 {0xaa0003f3u,0xffffffffu},
 {0x90000008u,0x9f00001fu},
 {0xf941fd08u,0xffffffffu},
+{0xf9400108u,0xffffffffu},
+{0xf81d83a8u,0xffffffffu},
+{0x52800080u,0xffffffffu},
+{0x94000000u,0xfc000000u},
+{0x94000000u,0xfc000000u},
+{0xaa0003f4u,0xffffffffu},
+{0x52800001u,0xffffffffu},
+{0x94000000u,0xfc000000u},
+{0x34000000u,0xff00001fu},
+{0xaa1303e0u,0xffffffffu},
+};
+static const Word sleep_target_sig_16_2[] = {
+{0xd10203ffu,0xffffffffu},
+{0xa90557f6u,0xffffffffu},
+{0xa9064ff4u,0xffffffffu},
+{0xa9077bfdu,0xffffffffu},
+{0x910003fdu,0xffc003ffu},
+{0xaa0003f3u,0xffffffffu},
+{0x90000008u,0x9f00001fu},
+{0xf9400d08u,0xffffffffu},
 {0xf9400108u,0xffffffffu},
 {0xf81d83a8u,0xffffffffu},
 {0x52800080u,0xffffffffu},
@@ -143,6 +218,29 @@ static const Word radio_sig[] = {
 {0xb900591fu,0xffffffffu},
 {0x14000000u,0xfc000000u},
 };
+/* 20C65 retains this control flow, but moves the profile globals. */
+static const Word radio_16_2_sig[] = {
+{0xf94001cbu,0xffffffffu},
+{0xf85983acu,0xffffffffu},
+{0xeb0c017fu,0xffffffffu},
+{0x54000001u,0xff00001fu},
+{0x7100153fu,0xffffffffu},
+{0x54000000u,0xff00001fu},
+{0x7100155fu,0xffffffffu},
+{0x54000000u,0xff00001fu},
+{0x6b09015fu,0xffffffffu},
+{0x54000000u,0xff00001fu},
+{0x3400000au,0xff00001fu},
+{0x34000009u,0xff00001fu},
+{0x90000009u,0x9f00001fu},
+{0xb906b93fu,0xffffffffu},
+{0x90000009u,0x9f00001fu},
+{0xb906bd3fu,0xffffffffu},
+{0x90000009u,0x9f00001fu},
+{0xb906c13fu,0xffffffffu},
+{0xb907091fu,0xffffffffu},
+{0x14000000u,0xfc000000u},
+};
 static const Word j72s_sig[] = {
 {0x90000008u,0x9f00001fu},
 {0x52800729u,0xffffffffu},
@@ -156,6 +254,20 @@ static const Word j72s_sig[] = {
 {0x90000008u,0x9f00001fu},
 {0x14000000u,0xfc000000u},
 };
+/* 20C65 retains this control flow, but moves the profile globals. */
+static const Word j72s_16_2_sig[] = {
+{0x90000008u,0x9f00001fu},
+{0x52800729u,0xffffffffu},
+{0x14000000u,0xfc000000u},
+{0x90000008u,0x9f00001fu},
+{0x52800889u,0xffffffffu},
+{0xb906b909u,0xffffffffu},
+{0x90000008u,0x9f00001fu},
+{0x52800029u,0xffffffffu},
+{0xb906bd09u,0xffffffffu},
+{0x90000008u,0x9f00001fu},
+{0x14000000u,0xfc000000u},
+};
 typedef struct {size_t at;uint32_t word;} Edit;
 static Edit edits[512];static size_t ne;
 static void edit(size_t at,uint32_t word){if(ne==N(edits)||!mapped_exec(at,4))die("invalid code edit");for(size_t i=0;i<ne;i++)if(edits[i].at==at)die("overlapping edit");edits[ne++]=(Edit){at,word};}
@@ -166,6 +278,7 @@ static void edit(size_t at,uint32_t word){if(ne==N(edits)||!mapped_exec(at,4))di
 static const uint32_t n69_camera_profile[]={0x00010101u,0x00000001u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000100u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x01010101u,0x00000000u,0x00000000u,0x01010001u,0x01010101u,0x01010100u,0x00000000u,0x00000000u,0x00010101u,0x7fc00000u,0x40a00000u,0x7fc00000u,0x7fc00000u,0x00000000u,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0x00000001u,0x00000000u,0xffffffffu,0x7fffffffu,0x00000001u,0x00000000u,0x000003e7u,0x00000000u,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0x00000001u,0x00000000u,0x00000064u,0x00000000u,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0x0000001eu,0x00000000u,0x00000078u,0x00000000u,0x000000f0u,0x00000000u,0x00000003u,0x00000000u,0x00000064u,0x00000000u,0x0000003cu,0x00000000u,0x0000001eu,0x00000000u,0x0000003cu,0x00000000u,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0xffffffffu,0x7fffffffu,0x00000000u,0x00000000u};
 static const uint32_t camera_profile_loads[]={0x394002e2u,0x394006e2u,0x39400ae2u,0x39400ee2u,0x394012e2u,0x394016e2u,0x39401ae2u,0x39401ee2u,0x394022e2u,0x394026e2u,0x39402ae2u,0x39402ee2u,0x394032e2u,0x394036e2u,0x39403ae2u,0x39403ee2u,0x394042e2u,0x394046e2u,0x39404ae2u,0x39404ee2u,0x394052e2u,0x394056e2u,0x39405ae2u,0x39405ee2u,0x394062e2u,0x394066e2u,0x39406ae2u,0x39406ee2u,0x394072e2u,0x394076e2u,0x39407ae2u,0x39407ee2u,0x394082e2u,0x394086e2u,0x39408ae2u,0x39408ee2u,0x394092e2u,0x394096e2u,0x39409ae2u,0x39409ee2u,0x3940a2e2u,0x3940a6e2u,0x3940aae2u,0x3940aee2u,0x3940b2e2u,0x3940b6e2u,0x3940bae2u,0x3940bee2u,0x3940c2e2u,0x3940c6e2u,0x3940cae2u,0x3940cee2u,0x3940d2e2u,0x3940d6e2u,0x3940dae2u,0x3940dee2u,0x3940e2e2u,0x3940e6e2u,0x3940eae2u,0x3940eee2u,0x3940f2e2u,0x3940f6e2u,0x3940fae2u,0x3940fee2u,0x394102e2u,0x394106e2u,0x39410ae2u,0x39410ee2u,0x394112e2u,0x394116e2u,0x39411ae2u,0x39411ee2u,0x394122e2u,0x394126e2u,0x39412ae2u,0x39412ee2u,0x394132e2u,0x394136e2u,0x39413ae2u,0x39413ee2u,0x394142e2u,0x394146e2u,0x39414ae2u,0xbd4056e0u,0xbd405ae0u,0xbd405ee0u,0xbd4062e0u,0xf94036e2u,0xf9403ae2u,0xf9403ee2u,0xf94042e2u,0xf94046e2u,0xf9404ae2u,0xf9404ee2u,0xf94052e2u,0xf94056e2u,0xf9405ae2u,0xf9405ee2u,0xf94062e2u,0xf94066e2u,0xf9406ae2u,0xf9406ee2u,0xf94072e2u,0xf94076e2u,0xf9407ae2u,0xf9407ee2u,0xf94082e2u,0xf94086e2u,0xf9408ae2u,0xf9408ee2u,0xf94092e2u,0xf94096e2u,0xf9409ae2u};
 static const Word camera_loop_sig[]={{0xd280001au,0xffffffffu},{0x90000019u,0x9f00001fu},{0x9000001bu,0x9f00001fu},{0x9100037bu,0xffc003ffu},{0x90000018u,0x9f00001fu},{0x91000318u,0xffc003ffu},{0xf947e720u,0xffffffffu},{0xf87a6b62u,0xffffffffu},{0x94000000u,0xfc000000u},{0xaa1803e2u,0xffffffffu},{0x94000000u,0xfc000000u},{0xaa1703e2u,0xffffffffu},{0x94000000u,0xfc000000u},{0x37000000u,0xfff8001fu},{0x9100035au,0xffc003ffu},{0xf10a435fu,0xffffffffu},{0x54000001u,0xff00001fu},{0x14000000u,0xfc000000u},{0x8b1a0368u,0xffffffffu},{0xf9400517u,0xffffffffu}};
+static const Word camera_loop_sig_16_2[]={{0xd280001au,0xffffffffu},{0x90000019u,0x9f00001fu},{0x9000001bu,0x9f00001fu},{0x9100037bu,0xffc003ffu},{0x90000018u,0x9f00001fu},{0x91000318u,0xffc003ffu},{0xf9452720u,0xffffffffu},{0xf87a6b62u,0xffffffffu},{0x94000000u,0xfc000000u},{0xaa1803e2u,0xffffffffu},{0x94000000u,0xfc000000u},{0xaa1703e2u,0xffffffffu},{0x94000000u,0xfc000000u},{0x37000000u,0xfff8001fu},{0x9100035au,0xffc003ffu},{0xf10a435fu,0xffffffffu},{0x54000001u,0xff00001fu},{0x14000000u,0xfc000000u},{0x8b1a0368u,0xffffffffu},{0xf9400517u,0xffffffffu}};
 static const Word camera_release_sig[]={
  {0xf9409ae2u,0xffffffffu}, {0xb4000002u,0xff00001fu},
  {0xf9400320u,0xffc003ffu}, {0x94000000u,0xfc000000u},
@@ -192,8 +305,71 @@ static size_t header_gap(Image im,size_t need){
  return start;
 }
 
+/* 20B82 +[TPSContentURLController modelQueryItem] retains the selected
+ * string in x8. Change that selection, leaving ownership and URL building alone. */
+static void tips_catalog(Image im){
+ static const unsigned char uuid[16]={0xab,0x66,0x89,0xeb,0x0a,0x9e,0x3e,0x47,0xab,0x57,0x14,0xae,0x88,0x3f,0xf6,0x83};
+ int modern=cache_16_2(7),latest=cache_16_3(9),newest=cache_16_4(9),newer=cache_16_5(9),current=cache_16_6(9);
+ const uint64_t site=current?0x19ba5d7c0:newer?0x19ba4b7c0:newest?0x19b9cf7c0:latest?0x19b70a938:modern?0x19b50c938:0x19b3abdac,donor=current?0x1d708c2a8:newer?0x1d7014f80:newest?0x1d728b880:latest?0x1d73878c8:modern?0x1d7328378:0x1d6d4d1c8; /* @"A1905" in this cache set */
+ if(current?im.va!=0x19ba59000:newer?im.va!=0x19ba47000:newest?im.va!=0x19b9cb000:latest?im.va!=0x19b706000:modern?im.va!=0x19b508000:(memcmp(b+88,uuid,sizeof(uuid))||im.va!=0x19b3a8000))die("unsupported TipsCore cache (expected reviewed 20B82/20C65/20D47/16.4/16.5/16.6 arm64 layout)");
+ static const uint32_t expected[]={0xf100001f,0x9a800268,0x940be58b,0xaa0003f4};
+ size_t at=offset(site,sizeof(expected));
+ for(size_t i=0;i<N(expected);i++)if(u32(at+4*i)!=(current&&i==2?0x95aa4b3c:newer&&i==2?0x95a9b33c:newest&&i==2?0x95a9633c:latest&&i==2?0x951b1688:modern&&i==2?0x940bf308:expected[i]))die("TipsCore model query site differs");
+ uint32_t pages=(uint32_t)((donor>>12)-(site>>12));
+ edit(at,0x90000008u|((pages&3)<<29)|((pages>>2)<<5)); /* adrp x8 */
+ edit(at+4,0x91000108u|((uint32_t)(donor&4095)<<10)); /* add x8, x8 */
+ printf("TipsCore: use A1905 for the Tips catalogue on all SE variants\n");
+}
+
+/* AVVoiceController uses these loads for its legacy setter, initial setup,
+ * activation/reconfiguration and matching predicate. Change the voice client,
+ * not AVAudioSession's mode constant (also used by unrelated clients). */
+static void speech_route(Image im){
+ static const unsigned char uuid[]={0x41,0xd5,0x07,0x8a,0x38,0x1c,0x32,0x34,0xbf,0x92,0x15,0xf2,0xa3,0x97,0xf0,0xc8};
+ static const uint64_t sites[]={0x19bf8f6a4,0x19bfb1920,0x19bfb30bc,0x19bfb8548};
+ static const uint32_t next[]={0xf9400103,0xf9400103,0xf9400108,0xf9400102};
+ int modern=cache_16_2(9),latest=cache_16_3(9),newest=cache_16_4(9),newer=cache_16_5(9),current=cache_16_6(9);
+ static const uint64_t sites_16_6[]={0x19c5cf130,0x19c5ef3e8,0x19c5f0a40,0x19c5f6360};
+ static const uint64_t sites_16_5[]={0x19c5b4304,0x19c5d45bc,0x19c5d5c34,0x19c5db430};
+ static const uint64_t sites_16_4[]={0x19c537304,0x19c5575bc,0x19c558c34,0x19c55e430};
+ static const uint64_t sites_16_3[]={0x19c26d6a4,0x19c28f920,0x19c2910bc,0x19c296548};
+ static const uint64_t sites_16_2[]={0x19c1006fc,0x19c122978,0x19c124114,0x19c1295a0};
+ if(current?im.va!=0x19c52e000:newer?im.va!=0x19c513000:newest?im.va!=0x19c496000:latest?im.va!=0x19c1c5000:modern?im.va!=0x19c058000:(memcmp(b+88,uuid,sizeof(uuid))||im.va!=0x19bee7000))die("unsupported AVFAudio cache");
+ /* The existing playback path loads ModeDefault from the same GOT page. */
+ size_t ref=offset(current?0x19c5f090c:newer?0x19c5d5b00:newest?0x19c558b00:latest?0x19c290e80:modern?0x19c123ed8:0x19bfb2e80,4);
+ if(u32(ref-4)!=(current?0xb01f2c68:newer?0xf01f2948:newest?0x901f42a8:latest?0xf01fa068:modern?0xd01fac68:0xb01f9088)||u32(ref)!=(current?0xf9471108:newer?0xf947c508:newest?0xf943f108:latest?0xf940d508:modern?0xf9465d08:0xf9424908))die("AVVC default mode anchor differs");
+ for(size_t i=0;i<N(sites);i++){
+  uint64_t site=current?sites_16_6[i]:newer?sites_16_5[i]:newest?sites_16_4[i]:latest?sites_16_3[i]:modern?sites_16_2[i]:sites[i];
+  size_t at=offset(site,8);uint32_t adrp=u32(at-4);
+  if((adrp&0x9f00001f)!=0x90000008||page(adrp,site-4)!=(current?0x1dab7d000:newer?0x1dab00000:newest?0x1dadac000:latest?0x1db69f000:modern?0x1db6b1000:0x1db1c3000)||
+     u32(at)!=(current?0xf9472908:newer?0xf947d908:newest?0xf9440508:latest?0xf940e908:modern?0xf9467108:0xf9425d08)||u32(at+4)!=next[i])die("AVVC speech mode site differs");
+  edit(at,u32(ref));
+ }
+ printf("AVVoiceController: use default mode for speech recording\n");
+}
+
+/* In 20B82 ADAMSRSensorWriter dereferences an absent sensor identifier.
+ * Take the normal self-return epilogue with the newly allocated writer ivar
+ * still nil; retain the native initialization path for non-null identifiers. */
+static void speech_sensor(Image im){
+ static const unsigned char uuid[]={0x7f,0xb6,0x4e,0x55,0x08,0x0f,0x38,0x07,0xb8,0xbd,0x1a,0x3d,0x12,0x10,0xcd,0x7f};
+ int modern=cache_16_2(31),latest=cache_16_3(33),newest=cache_16_4(31),newer=cache_16_5(31),current=cache_16_6(31);
+ const uint64_t site=current?0x1f04616fc:newer?0x1f03bb6fc:newest?0x1efff46fc:latest?0x1edcceb10:modern?0x1ed9a0b1c:0x1ec8700a8,done=current?0x1f04617e8:newer?0x1f03bb7e8:newest?0x1efff47e8:latest?0x1edccec00:modern?0x1ed9a0c0c:0x1ec870198;
+ if(current?im.va!=0x1f042f000:newer?im.va!=0x1f0389000:newest?im.va!=0x1effc2000:latest?im.va!=0x1edc9b000:modern?im.va!=0x1ed96d000:(memcmp(b+88,uuid,sizeof(uuid))||im.va!=0x1ec83d000))die("unsupported AudioIssueDetector cache");
+ size_t at=offset(site,8),ep=offset(done,32);
+ if(u32(at-4)!=(current?0xf875d908:newer?0xf875d908:newest?0xf875d908:0xf8755908)||u32(at)!=0xf9400108||u32(at+4)!=(current?0x94d4e32a:newer?0x94d4ba7e:newest?0x94e69976:latest?0x957fa0fe:modern?0x95846b43:0x94030ac8)||
+    u32(ep)!=0xf85d83a8||u32(ep+24)!=0xaa1303e0)die("ADAM sensor initializer differs");
+ size_t gap=header_gap(im,16);uint64_t pc=va(gap);
+ edit(gap,0xb5000048); /* cbnz x8, displaced load */
+ edit(gap+4,branch(pc+4,done,-1));
+ edit(gap+8,u32(at));
+ edit(gap+12,branch(pc+12,site+4,-1));
+ edit(at,branch(site,pc,-1));
+ printf("ADAM: skip unavailable sensor identifier\n");
+}
+
 static void camera(Image im){
- size_t ctx=match(im,camera_loop_sig,N(camera_loop_sig),"AVFCapture product capability loop");
+ size_t ctx=match(im,cache_16_6(9)?camera_loop_sig_16_6:cache_16_5(9)?camera_loop_sig_16_5:cache_16_4(9)?camera_loop_sig_16_4:cache_16_3(9)?camera_loop_sig_16_3:cache_16_2(9)?camera_loop_sig_16_2:camera_loop_sig,N(camera_loop_sig),"AVFCapture product capability loop");
  size_t rel=match(im,camera_release_sig,N(camera_release_sig),"AVFCapture release-string field");
  uint64_t cv0=va(ctx),ret=target(u32(ctx+17*4),cv0+17*4),load=cv0+20*4;
  if(rel<=ctx+80 || ret<=va(rel) || ret>=im.text_end ||
@@ -227,16 +403,18 @@ static void camera(Image im){
 
 /* The proxy reader uses the archived filename without a type hint. */
 static void photo_proxy(Image im,const char *input){
- static const uint64_t png_string=UINT64_C(0x1d74345d0);
- static const uint64_t png_bytes=UINT64_C(0x1a0063ca9);
- static const uint64_t proxy_bytes=UINT64_C(0x1a01a034d);
+ int modern=cache_16_2(9),latest=cache_16_3(11),newest=cache_16_4(9),newer=cache_16_5(9),current=cache_16_6(9);
+ const uint64_t png_string=current?UINT64_C(0x1d766c4a0):newer?UINT64_C(0x1d75f4738):newest?UINT64_C(0x1d7868a50):latest?UINT64_C(0x1d7a78340):modern?UINT64_C(0x1d7a16720):UINT64_C(0x1d74345d0);
+ const uint64_t png_bytes=current?UINT64_C(0x1a0cd91e0):newer?UINT64_C(0x1a0ca51e0):newest?UINT64_C(0x1a0c1b190):latest?UINT64_C(0x1a0446cb9):modern?UINT64_C(0x1a021aca9):UINT64_C(0x1a0063ca9);
+ const uint64_t proxy_bytes=current?UINT64_C(0x1a0e1caf9):newer?UINT64_C(0x1a0de8a19):newest?UINT64_C(0x1a0d5bd59):latest?UINT64_C(0x1a058305d):modern?UINT64_C(0x1a035711d):UINT64_C(0x1a01a034d);
  static const Word writer[]={
   {0x901d8568u,~0u},{0xf942a108u,~0u},{0xf9400100u,~0u},
   {0x94030edcu,~0u},{0x9489b365u,~0u},{0xaa0003f4u,~0u},
   {0xaa1303e0u,~0u},{0xaa1403e1u,~0u},{0x52800022u,~0u},
   {0xd2800003u,~0u},{0x9489b020u,~0u}
  };
- size_t q=match(im,writer,N(writer),"PhotosFormats proxy ImageIO writer (20B82)");
+ static const Word writer_16_2[]={{0xf01d9f08u,~0u},{0xf946e508u,~0u},{0xf9400100u,~0u},{0x94030fefu,~0u},{0x948a1928u,~0u},{0xaa0003f4u,~0u},{0xaa1303e0u,~0u},{0xaa1403e1u,~0u},{0x52800022u,~0u},{0xd2800003u,~0u},{0x948a15e3u,~0u}};
+ size_t q=match(im,current?writer_16_6:newer?writer_16_5:newest?writer_16_4:latest?writer_16_3:modern?writer_16_2:writer,N(writer),"PhotosFormats proxy ImageIO writer");
  size_t proxy=offset(proxy_bytes,11);
  if(proxy_bytes<im.va||proxy_bytes+11>im.text_end||
     memcmp(b+proxy,"proxy.heic",11)||memcmp(b+offset(png_bytes,11),"public.png",11))
@@ -244,18 +422,20 @@ static void photo_proxy(Image im,const char *input){
 
  /* Validate the CFString anchors without modifying the data subcache. */
  size_t n=strlen(input);
- if(n<3||strcmp(input+n-3,".09"))die("PhotosFormats requires .09 and sibling .27.dylddata");
+ if(n<3||strcmp(input+n-3,latest?".11":".09"))die("PhotosFormats requires matching code and data subcaches (.09/.27 or .11/.29)");
  char *path=malloc(n+10);if(!path)die("out of memory");
- memcpy(path,input,n-3);strcpy(path+n-3,".27.dylddata");
+ memcpy(path,input,n-3);strcpy(path+n-3,latest?".29.dylddata":".27.dylddata");
  FILE *f=fopen(path,"rb");free(path);if(!f)die("missing PhotosFormats data subcache");
  static const unsigned char png_cf[]={0x08,0xcb,0xf2,0xe1,1,4,0,0,0xc8,7,0,0,0,0,0,0,
   0xa9,0x3c,0x06,0xa0,1,4,0,0,10,0,0,0,0,0,0,0};
  static const unsigned char proxy_cf[]={0x08,0xcb,0xf2,0xe1,1,4,0,0,0xc8,7,0,0,0,0,0,0,
   0x4d,0x03,0x1a,0xa0,1,4,0,0,10,0,0,0,0,0,0,0};
+ static const unsigned char png_cf_16_2[]={0x40,0x50,0x3f,0xe2,0x01,0x04,0x00,0x00,0xc8,0x07,0x00,0x00,0x00,0x00,0x00,0x00,0xa9,0xac,0x21,0xa0,0x01,0x04,0x00,0x00,0x0a,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
+ static const unsigned char proxy_cf_16_2[]={0x40,0x50,0x3f,0xe2,0x01,0x04,0x00,0x00,0xc8,0x07,0x00,0x00,0x00,0x00,0x00,0x00,0x1d,0x71,0x35,0xa0,0x01,0x04,0x00,0x00,0x0a,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
  unsigned char a[32],c[32];
- if(fseek(f,0x22f85d0,SEEK_SET)||fread(a,1,sizeof a,f)!=sizeof a||
-    fseek(f,0x232f6b0,SEEK_SET)||fread(c,1,sizeof c,f)!=sizeof c||fclose(f)||
-    memcmp(a,png_cf,sizeof a)||memcmp(c,proxy_cf,sizeof c))
+ if(fseek(f,current?0x20284a0:newer?0x202c738:newest?0x2024a50:latest?0x2324340:modern?0x2312720:0x22f85d0,SEEK_SET)||fread(a,1,sizeof a,f)!=sizeof a||
+    fseek(f,current?0x205ea98:newer?0x2062d58:newest?0x205aeb8:latest?0x235b420:modern?0x2349800:0x232f6b0,SEEK_SET)||fread(c,1,sizeof c,f)!=sizeof c||fclose(f)||
+    memcmp(a,current?png_cf_16_6:newer?png_cf_16_5:newest?png_cf_16_4:latest?png_cf_16_3:modern?png_cf_16_2:png_cf,sizeof a)||memcmp(c,current?proxy_cf_16_6:newer?proxy_cf_16_5:newest?proxy_cf_16_4:latest?proxy_cf_16_3:modern?proxy_cf_16_2:proxy_cf,sizeof c))
   die("PhotosFormats data subcache anchors differ");
 
  /* Load public.png directly and preserve the writer's ownership calls. */
@@ -292,19 +472,59 @@ static void photo_layer_name(Image im,uint64_t where,const char *name){
  }
 }
 
+static uint64_t photo_address_16_2(uint64_t old){
+ switch(old){
+ case UINT64_C(0x194be31b4):return UINT64_C(0x194d171c0);
+ case UINT64_C(0x188571820):return UINT64_C(0x1885ea8a8);
+ case UINT64_C(0x18858a534):return UINT64_C(0x1886035bc);
+ case UINT64_C(0x18856f99c):return UINT64_C(0x1885e8a24);
+ case UINT64_C(0x1a116b9c8):return UINT64_C(0x1a13379d0);
+ case UINT64_C(0x18857bf7c):return UINT64_C(0x1885f5004);
+ case UINT64_C(0x18856f2b8):return UINT64_C(0x1885e8340);
+ case UINT64_C(0x1885a0210):return UINT64_C(0x188619298);
+ case UINT64_C(0x1a1171674):return UINT64_C(0x1a133d684);
+ case UINT64_C(0x1a115b3f4):return UINT64_C(0x1a13273fc);
+ case UINT64_C(0x1885a0334):return UINT64_C(0x1886193bc);
+ case UINT64_C(0x18861c2b4):return UINT64_C(0x188695538);
+ case UINT64_C(0x1885987ec):return UINT64_C(0x188611874);
+ case UINT64_C(0x18856fa68):return UINT64_C(0x1885e8af0);
+ case UINT64_C(0x18856f540):return UINT64_C(0x1885e85c8);
+ case UINT64_C(0x1a115b544):return UINT64_C(0x1a132754c);
+ case UINT64_C(0x1a1158754):return UINT64_C(0x1a13246b0);
+ case UINT64_C(0x181cef17c):return UINT64_C(0x181d0015c);
+ case UINT64_C(0x181ce5790):return UINT64_C(0x181cf676c);
+ case UINT64_C(0x1a116e908):return UINT64_C(0x1a133a918);
+ case UINT64_C(0x1d769b8b0):return UINT64_C(0x1d7c80768);
+ case UINT64_C(0x1dfa26e68):return UINT64_C(0x1dfec7770);
+ case UINT64_C(0x1dfa26ec8):return UINT64_C(0x1dfec77d0);
+ case UINT64_C(0x1a010ea04):return UINT64_C(0x1a02c54f8);
+ case UINT64_C(0x1a010ec24):return UINT64_C(0x1a02c5718);
+ case UINT64_C(0x1a01134e4):return UINT64_C(0x1a02ca000);
+ default:die("unreviewed 16.2 PhotosFormats bridge target");return 0;
+ }
+}
+
 /* Bridge the layer archive's CVPixelBuffer ABI to the CGImage helpers. */
 static void photo_layers(Image im){
+ int modern=cache_16_2(9),latest=cache_16_3(11),newest=cache_16_4(9),newer=cache_16_5(9),current=cache_16_6(9);
  static const Word save_site[]={
   {0xaa1403e0,~0u},{0x94030404,~0u},{0xaa1c03e1,~0u},
   {0xaa1603e2,~0u},{0x94000ba8,~0u},{0x350026c0,~0u}
  };
+ static const Word save_site_16_2[]={{0xaa1403e0u,~0u},{0x9403050du,~0u},{0xaa1c03e1u,~0u},{0xaa1603e2u,~0u},{0x94000ba8u,~0u},{0x350026c0u,~0u}};
  static const Word read_site[]={
   {0x940002c3,~0u},{0xf90017fa,~0u},{0x34001340,~0u},{0xd01eca28,~0u}
  };
- size_t s=match(im,save_site,N(save_site),"PhotosFormats layer writer (20B82)")+16;
- size_t r=match(im,read_site,N(read_site),"PhotosFormats layer reader (20B82)");
- static const uint64_t png_save=UINT64_C(0x1a010ea04),image_read=UINT64_C(0x1a010ec24);
+ static const Word read_site_16_2[]={{0x940002c3u,~0u},{0xf90017fau,~0u},{0x34001340u,~0u},{0x901ee408u,~0u}};
+ size_t s=match(im,current?save_site_16_6:newer?save_site_16_5:newest?save_site_16_4:latest?save_site_16_3:modern?save_site_16_2:save_site,N(save_site),"PhotosFormats layer writer")+16;
+ size_t r=match(im,current?read_site_16_6:newer?read_site_16_5:newest?read_site_16_4:latest?read_site_16_3:modern?read_site_16_2:read_site,N(read_site),"PhotosFormats layer reader");
+ const uint64_t png_save=current?UINT64_C(0x1a0d8566c):newer?UINT64_C(0x1a0d5132c):newest?UINT64_C(0x1a0cc74c0):latest?UINT64_C(0x1a04f13cc):modern?UINT64_C(0x1a02c54f8):UINT64_C(0x1a010ea04),image_read=current?UINT64_C(0x1a0d8588c):newer?UINT64_C(0x1a0d5154c):newest?UINT64_C(0x1a0cc76e0):latest?UINT64_C(0x1a04f15ec):modern?UINT64_C(0x1a02c5718):UINT64_C(0x1a010ec24);
  uint64_t old_save=target(u32(s),va(s)),old_read=target(u32(r),va(r));
+ if(newest||newer||current){
+  static const uint32_t decoder_args[]={0xaa0103e0,0x52800001,0x52800042,0xd2800003};
+  for(size_t i=0;i<N(decoder_args);i++)if(u32(r-16+i*4)!=decoder_args[i])die("16.4/16.5/16.6 inner image decoder arguments differ");
+ }
+
  const uint64_t entries[]={png_save,image_read,old_save,old_read};
  const uint32_t prologues[]={0xd101c3ff,0xd101c3ff,0xd10283ff,0xd10183ff};
  for(size_t i=0;i<N(entries);i++)
@@ -383,7 +603,7 @@ static void photo_layers(Image im){
   {surface_at+0x90,0x181ce5790}  /* CFRelease */
  };
  if(sizeof bridge!=surface_at+0xa8||bridge[surface_at/4]!=0xa9bc7bfdu||
-    bridge[0x108/4]||old_read!=calls[3].dest)die("PhotosFormats layer bridge layout differs");
+    bridge[0x108/4]||old_read!=(current?photo_address_16_6(calls[3].dest):newer?photo_address_16_5(calls[3].dest):newest?photo_address_16_4(calls[3].dest):latest?photo_address_16_3(calls[3].dest):modern?photo_address_16_2(calls[3].dest):calls[3].dest))die("PhotosFormats layer bridge layout differs");
  size_t room=header_gap(im,sizeof bridge+12*N(calls));
  uint64_t wv=va(room),rv=wv+0x68;
  bridge[0x108/4]=branch(wv+0x108,wv+surface_at,-1)|0x80000000u;
@@ -394,7 +614,7 @@ static void photo_layers(Image im){
  };
  for(size_t i=0;i<N(surface_data);i++){
   uint32_t at=surface_data[i].at,reg=surface_data[i].reg,indirect=surface_data[i].indirect;
-  uint64_t pc=wv+at,dst=surface_data[i].dest;
+  uint64_t pc=wv+at,dst=current?photo_address_16_6(surface_data[i].dest):newer?photo_address_16_5(surface_data[i].dest):newest?photo_address_16_4(surface_data[i].dest):latest?photo_address_16_3(surface_data[i].dest):modern?photo_address_16_2(surface_data[i].dest):surface_data[i].dest;
   int64_t delta=((int64_t)(dst&~UINT64_C(4095))-(int64_t)(pc&~UINT64_C(4095)))/4096;
   uint32_t low=(uint32_t)(dst&4095);
   if(delta<-(1<<20)||delta>=(1<<20)||bridge[at/4]||bridge[at/4+1]||(indirect&&low%8))
@@ -405,7 +625,7 @@ static void photo_layers(Image im){
  }
  for(size_t i=0;i<N(calls);i++){
   size_t gap=room+sizeof bridge+i*12;
-  uint64_t cv=va(gap),dst=calls[i].dest;
+  uint64_t cv=va(gap),dst=current?photo_address_16_6(calls[i].dest):newer?photo_address_16_5(calls[i].dest):newest?photo_address_16_4(calls[i].dest):latest?photo_address_16_3(calls[i].dest):modern?photo_address_16_2(calls[i].dest):calls[i].dest;
   int64_t delta=((int64_t)(dst&~UINT64_C(4095))-(int64_t)(cv&~UINT64_C(4095)))/4096;
   if(delta<-(1<<20)||delta>=(1<<20)||bridge[calls[i].at/4])
    die("PhotosFormats bridge call relocation differs");
@@ -418,22 +638,39 @@ static void photo_layers(Image im){
  for(size_t i=0;i<N(bridge);i++)edit(room+i*4,bridge[i]);
  edit(s,branch(va(s),wv,-1)|0x80000000u);
  edit(r,branch(va(r),rv,-1)|0x80000000u);
- photo_layer_name(im,UINT64_C(0x1a01a0913),"layer_%@.HEIC");
- photo_layer_name(im,UINT64_C(0x1a01a0921),"layer_%@_%ld.HEIC");
+ photo_layer_name(im,current?UINT64_C(0x1a0e1d0bf):newer?UINT64_C(0x1a0de8fdf):newest?UINT64_C(0x1a0d5c31f):latest?UINT64_C(0x1a0583623):modern?UINT64_C(0x1a03576e3):UINT64_C(0x1a01a0913),"layer_%@.HEIC");
+ photo_layer_name(im,current?UINT64_C(0x1a0e1d0cd):newer?UINT64_C(0x1a0de8fed):newest?UINT64_C(0x1a0d5c32d):latest?UINT64_C(0x1a0583631):modern?UINT64_C(0x1a03576f1):UINT64_C(0x1a01a0921),"layer_%@_%ld.HEIC");
  printf("PhotosFormats: wallpaper layers -> PNG at +0x%zx; IOSurface-backed ImageIO reader fallback at +0x%zx\n",s,r);
 }
 
 static void nano(Image im){
+ const Word *sig=cache_16_6(9)?nano_sig_16_6:cache_16_5(9)?nano_sig_16_5:cache_16_4(9)?nano_sig_16_4:cache_16_3(9)?nano_sig_16_3:cache_16_2(9)?nano_sig_16_2:nano_sig;
  size_t found=0,hits=0;for(size_t p=im.code;p+N(nano_sig)*4<=im.code+im.code_size;p+=4){size_t j=0;
-  for(;j<N(nano_sig);j++){if(j==10&&u32(p+j*4)==0x52800000u)continue;if((u32(p+j*4)&nano_sig[j].m)!=nano_sig[j].v)break;}
+  for(;j<N(nano_sig);j++){if(j==10&&u32(p+j*4)==0x52800000u)continue;if((u32(p+j*4)&sig[j].m)!=sig[j].v)break;}
   if(j==N(nano_sig)){found=p;hits++;}}
  if(hits!=1)die("missing/ambiguous NanoRegistry capability check");
  if(u32(found+40)==0x52800000u){printf("NanoRegistry: existing watch-companion patch preserved\n");return;}
  edit(found+40,0x52800000);printf("NanoRegistry: watch-companion capability -> false at +0x%zx\n",found+40);
 }
-static void sleep_patch(Image im){size_t p=match(im,sleep_entry_sig,N(sleep_entry_sig),"Sleep TH1 entry"),t=match(im,sleep_target_sig,N(sleep_target_sig),"Sleep TH1 fallback");edit(p,branch(va(p),va(t),-1));printf("Sleep: TH1 entry +0x%zx -> fallback +0x%zx\n",p,t);}
+static void sleep_patch(Image im){size_t p=match(im,cache_16_6(11)?sleep_entry_sig_16_6:cache_16_5(11)?sleep_entry_sig_16_5:cache_16_4(11)?sleep_entry_sig_16_4:cache_16_3(11)?sleep_entry_sig_16_3:cache_16_2(11)?sleep_entry_sig_16_2:sleep_entry_sig,N(sleep_entry_sig),"Sleep TH1 entry"),t=match(im,cache_16_6(11)?sleep_target_sig_16_6:cache_16_5(11)?sleep_target_sig_16_5:cache_16_4(11)?sleep_target_sig_16_4:cache_16_3(11)?sleep_target_sig_16_3:cache_16_2(11)?sleep_target_sig_16_2:sleep_target_sig,N(sleep_target_sig),"Sleep TH1 fallback");edit(p,branch(va(p),va(t),-1));printf("Sleep: TH1 entry +0x%zx -> fallback +0x%zx\n",p,t);}
+/* Count all reviewed complete layouts together: exactly one is required. The 20B82
+ * signature and emitted patch remain unchanged; do not wildcard store offsets. */
+static size_t radio_context(Image im,int *layout){
+ const Word *variants[]={radio_sig,radio_16_2_sig,radio_16_3_sig,radio_16_4_sig,radio_16_5_sig};
+ size_t found=0,hits=0;
+ _Static_assert(N(radio_sig)==N(radio_16_2_sig) && N(radio_sig)==N(radio_16_3_sig) && N(radio_sig)==N(radio_16_4_sig) && N(radio_sig)==N(radio_16_5_sig),"radio signature lengths");
+ for(size_t v=0;v<N(variants);v++)for(size_t p=im.code;
+     p+N(radio_sig)*4<=im.code+im.code_size;p+=4){
+  size_t i=0;for(;i<N(radio_sig);i++)if((u32(p+i*4)&variants[v][i].m)!=variants[v][i].v)break;
+  if(i==N(radio_sig)){found=p;*layout=(int)v;hits++;}
+ }
+ if(hits!=1){fprintf(stderr,"dscpatch: telephony unsupported model: expected one signature, found %zu; no output\n",hits);exit(1);}
+ return found;
+}
 static void radio(Image im){
- size_t ctx=match(im,radio_sig,N(radio_sig),"telephony unsupported model"),prof=match(im,j72s_sig,N(j72s_sig),"J72s profile");size_t site=ctx+48;
+ int layout=0;size_t ctx=radio_context(im,&layout);
+ const Word *profile=layout==4?j72s_16_5_sig:layout==3?j72s_16_4_sig:layout==2?j72s_16_3_sig:layout?j72s_16_2_sig:j72s_sig;
+ size_t prof=match(im,profile,N(j72s_sig),"J72s profile"),site=ctx+48;
  if(target(u32(prof+8),va(prof+8))!=va(prof+20))die("J72s profile branch mismatch");
  uint64_t globals=page(u32(site),va(site));size_t refs[]={site+8,site+16,prof,prof+12,prof+24,prof+36};
  for(size_t i=0;i<N(refs);i++)if(page(u32(refs[i]),va(refs[i]))!=globals)die("radio profile globals mismatch");
@@ -455,12 +692,12 @@ static void radio(Image im){
  printf("Telephony: N69AP/N69uAP -> J72s product57/radio1/vendor1; fallback +0x%zx, stub +0x%zx\n",site,cave);
 }
 
-/* The model getter lives in .05. Resolve its model structure from a read-only
+/* The model getter lives in the matching .05/.07 telephony subcache. Resolve its model structure from a read-only
  * sibling cache; the .13 edit contains only a PC-relative reference to it. */
 static uint64_t companion_model(const char *input){
- size_t n=strlen(input);if(n<3||strcmp(input+n-3,".13"))die("RFS input must end in .13 with a sibling .05 cache");
- char *path=malloc(n+1);if(!path)die("out of memory");memcpy(path,input,n+1);memcpy(path+n-2,"05",2);
- FILE *f=fopen(path,"rb");free(path);if(!f)die("RFS requires sibling .05 to resolve hardware-model storage");
+ size_t n=strlen(input);if(n<3||strcmp(input+n-3,".13"))die("RFS input must end in .13 with its matching telephony sibling");
+ char *path=malloc(n+1);if(!path)die("out of memory");memcpy(path,input,n+1);memcpy(path+n-2,cache_16_3(13)?"07":"05",2);
+ FILE *f=fopen(path,"rb");free(path);if(!f)die("RFS requires its matching .05/.07 sibling to resolve hardware-model storage");
  if(fseek(f,0,SEEK_END))die("cannot size companion");long sz=ftell(f);if(sz<512||fseek(f,0,SEEK_SET))die("invalid companion");
  unsigned char *cb=malloc((size_t)sz);if(!cb||fread(cb,1,(size_t)sz,f)!=(size_t)sz||fclose(f))die("cannot read companion");
  unsigned char *saved=b;size_t saved_length=length,saved_nm=nm;Mapping saved_maps[N(maps)];memcpy(saved_maps,maps,sizeof maps);
@@ -473,9 +710,14 @@ static uint64_t companion_model(const char *input){
  {0xa9bf7bfd,~0u},{0x910003fd,~0u},{0x90000008,0x9f00001f},{0xf9401508,~0u},
  {0xb100051f,~0u},{0x54000001,0xff00001f},{0x90000000,0x9f00001f},{0x9100e000,~0u},
  {0xa8c17bfd,~0u},{0xd65f03c0,~0u}};
- size_t q=match(im,sig,N(sig),"hardware model getter");uint64_t pg=page(u32(q+8),va(q+8));
+ Word selected[N(sig)];memcpy(selected,sig,sizeof sig);int modern=cache_16_2(5),latest=cache_16_3(7),newest=cache_16_4(5),newer=cache_16_5(5),current=cache_16_6(5);
+ if(modern){selected[3].v=0xf9436d08;selected[7].v=0x911ba000;}
+ if(latest){selected[3].v=0xf9423508;selected[7].v=0x9111e000;}
+ if(newest){selected[3].v=0xf946b108;selected[7].v=0x91360000;}
+ if(newer||current){selected[3].v=0xf946a108;selected[7].v=0x91358000;}
+ size_t q=match(im,selected,N(selected),"hardware model getter");uint64_t pg=page(u32(q+8),va(q+8));
  if(page(u32(q+24),va(q+24))!=pg)die("model getter globals disagree");
- uint64_t model=pg+0x38;
+ uint64_t model=pg+(current?0xd60:newer?0xd60:newest?0xd80:latest?0x478:modern?0x6e8:0x38);
  b=saved;length=saved_length;nm=saved_nm;memcpy(maps,saved_maps,sizeof maps);free(cb);return model;
 }
 static void rfs_location(Image im,const char *input){
@@ -554,8 +796,11 @@ int main(int argc,char **argv){
  if(memcmp(b,"dyld_v1   arm64\0",16))die("expected plain ARM64 dyld shared cache/subcache");uint32_t mo=u32(16),count=u32(20);if(!count||count>N(maps)||!fits(mo,(uint64_t)count*32))die("invalid mapping table");nm=count;
  for(size_t i=0;i<nm;i++){size_t p=mo+i*32;maps[i]=(Mapping){u64(p),u64(p+8),u64(p+16),u32(p+28)};if(!fits(maps[i].off,maps[i].size)||maps[i].va>UINT64_MAX-maps[i].size)die("invalid mapping extent");for(size_t j=0;j<i;j++)if(maps[i].size&&maps[j].size&&maps[i].off<maps[j].off+maps[j].size&&maps[j].off<maps[i].off+maps[i].size)die("overlapping mappings");}
  signature(0);Image im;unsigned targets=0;
+ if(find_image("/System/Library/PrivateFrameworks/TipsCore.framework/TipsCore",&im)){tips_catalog(im);targets++;}
  if(find_image("/System/Library/PrivateFrameworks/NanoRegistry.framework/NanoRegistry",&im)){nano(im);targets++;}
  if(find_image("/System/Library/PrivateFrameworks/PhotosFormats.framework/PhotosFormats",&im)){photo_proxy(im,input);photo_layers(im);targets++;}
+ if(find_image("/System/Library/Frameworks/AVFAudio.framework/AVFAudio",&im)){speech_route(im);targets++;}
+ if(find_image("/usr/lib/libAudioIssueDetector.dylib",&im)){speech_sensor(im);targets++;}
  if(find_image("/System/Library/PrivateFrameworks/AVFCapture.framework/AVFCapture",&im)){camera(im);targets++;}
  if(find_image("/System/Library/PrivateFrameworks/Sleep.framework/Sleep",&im)){sleep_patch(im);targets++;}
  if(find_image("/usr/lib/libTelephonyUtilDynamic.dylib",&im)){radio(im);targets++;}

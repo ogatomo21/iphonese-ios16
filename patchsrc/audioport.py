@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""audioport - reclaim two unused iPad audio drivers in the iPad 5 iOS 16.1
+"""audioport - reclaim two unused iPad audio drivers in the iPad 5 iOS 16.1–16.6
 kernel for the iPhone SE (N69) codec (AppleCS42L71Audio) and amp
 (AppleCS35L19Amp) drivers transplanted from the SE's iOS 15.8.8 kernel.
 
@@ -1052,10 +1052,21 @@ def main(argv):
         sys.stderr.write(__doc__)
         return 2
     dst, donor, output = Path(argv[1]), Path(argv[2]), Path(argv[3])
+    target_uuid = image_uuid(KC(dst), None).hex()
+    profile_names = {
+        '470fe7dd410636988e491f9e63ff11e9': 'audioport-profiles-16.2.json.gz',
+        'e1b9c1dc4eb93aed923aa6e1ce561a18': 'audioport-profiles-16.3.json.gz',
+        '6ffa900eae883ae3bde17ebb9f76613c': 'audioport-profiles-16.4.json.gz',
+        'dae3221f92ef3c56a33a9231676ba15b': 'audioport-profiles-16.5.json.gz',
+        '19f08499d2253657a47ac76c45acb0aa': 'audioport-profiles-16.6.json.gz',
+    }
     profiles = Path(argv[argv.index('--profiles') + 1]) if '--profiles' in argv \
-        else HERE / 'audioport-profiles.json.gz'
+        else HERE / profile_names.get(target_uuid, 'audioport-profiles.json.gz')
     with gzip.open(profiles, 'rb') as f:
         plans = json.loads(f.read())
+    profiled_uuid = plans['cs42l71']['source_kernels'].get('target_uuid')
+    require(profiled_uuid is None or profiled_uuid == target_uuid,
+            'Target kernel UUID does not match the selected audio profile')
     abi = plans['cs42l71']
     switch = plans['cs42l71_switch']
     only = argv[argv.index('--only') + 1] if '--only' in argv else None

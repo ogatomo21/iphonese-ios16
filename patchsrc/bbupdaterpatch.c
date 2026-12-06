@@ -1,4 +1,4 @@
-/* SE1 BBUpdater model compatibility patch, iOS 16.1 restore userspace.
+/* SE1 BBUpdater model compatibility patch, iOS 16.1–16.4 restore userspace.
  * cc -std=c11 -O2 -Wall -Wextra -Wpedantic bbupatch.c -o bbupatch
  * ./bbupatch input-libTelephonyUtilDynamic.dylib output.dylib
  * No donor, UUID gate, fixed file offsets, or runtime addresses.
@@ -39,17 +39,6 @@ static size_t fileoff(Region r,uint64_t a) {
  if(a<r.va || a-r.va>=r.size)die("target outside executable section");
  return (size_t)(r.off+a-r.va);
 }
-static size_t match(Region r,const Word *sig,size_t n,const char *label) {
- size_t hits=0,result=0;
- if(n>r.size/4)die("section too small");
- for(size_t i=0;i<=r.size-n*4;i+=4) {
-  size_t j=0;
-  for(;j<n;j++)if((u32((size_t)r.off+i+j*4)&sig[j].m)!=sig[j].v)break;
-  if(j==n){hits++;result=(size_t)r.off+i;}
- }
- if(hits!=1){fprintf(stderr,"bbupatch: %s: expected one pattern, found %zu; no output\n",label,hits);exit(1);}
- return result;
-}
 #define W(x) {x,0xffffffffu}
 #define PAGE(r) {0x90000000u|(r),0x9f00001fu}
 /* Last model comparison + unknown-model fallback. Captures the invariant
@@ -71,6 +60,37 @@ static const Word vendor_end[]={
  W(0xb9005909),W(0x911383ff),W(0xa9457bfd),W(0xa9444ff4),
  W(0xa94357f6),W(0xa9425ff8),W(0xa94167fa),W(0xa8c66ffc),W(0xd65f03c0)
 };
+/* 16.4 retains the selector ABI and control flow, but moves the four
+ * model globals. Keep exact separate signatures so older matches and output
+ * bytes are unchanged, and reject ambiguous/mixed layouts. */
+static const Word fallback_16_4[]={
+ W(0xf94001cb), W(0xf85983ac), W(0xeb0c017f), {0x54000001,0xff00001f},
+ W(0x7100153f), {0x54000000,0xff00001f}, W(0x7100155f),{0x54000000,0xff00001f},
+ W(0x6b09015f),{0x54000000,0xff00001f},{0x3400000a,0xff00001f},{0x34000009,0xff00001f},
+ PAGE(9),W(0xb902913f),PAGE(9),W(0xb902953f),PAGE(9),W(0xb902993f),W(0xb902e11f),
+ {0x14000000,0xfc000000}
+};
+static const Word profile_16_4[]={
+ PAGE(8),W(0x52800729),{0x14000000,0xfc000000},
+ PAGE(8),W(0x52800889),W(0xb9029109),PAGE(8),W(0x52800029),W(0xb9029509),
+ PAGE(8),{0x14000000,0xfc000000}
+};
+static const Word vendor_end_16_4[]={
+ W(0xb9029909),W(0x911383ff),W(0xa9457bfd),W(0xa9444ff4),
+ W(0xa94357f6),W(0xa9425ff8),W(0xa94167fa),W(0xa8c66ffc),W(0xd65f03c0)
+};
+static size_t match_versions(Region r,const Word *old,const Word *newer,
+                             size_t n,const char *label,int *layout) {
+ const Word *patterns[]={old,newer};size_t hits=0,result=0;
+ if(n>r.size/4)die("section too small");
+ for(size_t v=0;v<N(patterns);v++)for(size_t i=0;i<=r.size-n*4;i+=4){
+  size_t j=0;
+  for(;j<n;j++)if((u32((size_t)r.off+i+j*4)&patterns[v][j].m)!=patterns[v][j].v)break;
+  if(j==n){hits++;result=(size_t)r.off+i;*layout=(int)v;}
+ }
+ if(hits!=1){fprintf(stderr,"bbupatch: %s: expected one pattern, found %zu; no output\n",label,hits);exit(1);}
+ return result;
+}
 static int64_t signed_bits(uint64_t v,unsigned n) {
  uint64_t sign=UINT64_C(1)<<(n-1);
  return (v&sign)?(int64_t)v-(INT64_C(1)<<n):(int64_t)v;
@@ -149,9 +169,11 @@ int main(int argc,char **argv) {
   p+=sz;
  }
  if(p!=end||idok!=1||!text.size||!code.size||code.off%4||code.size%4)die("unsupported Mach-O layout");
- size_t f=match(code,fallback,N(fallback),"unknown-model fallback");
- size_t prof=match(code,profile,N(profile),"J72s profile");
- size_t ve=match(code,vendor_end,N(vendor_end),"vendor store and epilogue");
+ int fl=-1,pl=-1,vl=-1;
+ size_t f=match_versions(code,fallback,fallback_16_4,N(fallback),"unknown-model fallback",&fl);
+ size_t prof=match_versions(code,profile,profile_16_4,N(profile),"J72s profile",&pl);
+ size_t ve=match_versions(code,vendor_end,vendor_end_16_4,N(vendor_end),"vendor store and epilogue",&vl);
+ if(fl!=pl||fl!=vl)die("mixed model-global layouts; no output");
  size_t site=f+12*4;
  /* Validate original control flow and all shared output globals. */
  if(branch_target(u32(f+12),va(code,f+12),19,5)!=va(code,site))die("fallback comparison target mismatch");

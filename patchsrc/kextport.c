@@ -297,6 +297,72 @@ static int find_gaps(struct kernel *k, const char *segname, uint64_t min_size,
     return n;
 }
 
+/* Intern repeated ordinary string leaves only when the prelink plist has
+ * no room for the grafted entries. Apple XML ID/IDREF preserves the values;
+ * every existing ID and reference is retained verbatim. */
+static char *xml_string_tag(char *at,char *end,const char *format,uint32_t id) {
+    if(at>=end)exit(1);
+    size_t remaining=(size_t)(end-at);int n=snprintf(at,remaining,format,id);
+    if(n<0 || (size_t)n>=remaining){fprintf(stderr,"XML string tag exceeds output buffer\n");exit(1);}
+    return at+n;
+}
+static uint64_t string_hash(const char *p,size_t n) {
+    uint64_t h=UINT64_C(1469598103934665603);
+    for(size_t i=0;i<n;i++){h^=(unsigned char)p[i];h*=UINT64_C(1099511628211);}return h;
+}
+static char *intern_plist_strings(const char *xml) {
+    struct literal {const char *text;size_t len,count,next;uint64_t hash;uint32_t id;bool seen,identifier;};
+    enum {BUCKETS=8192};size_t buckets[BUCKETS],count=0,capacity=1024;
+    for(size_t i=0;i<BUCKETS;i++)buckets[i]=SIZE_MAX;
+    struct literal *rows=calloc(capacity,sizeof(*rows));if(!rows)exit(1);
+    uint32_t next_id=0;
+    for(const char *p=xml;(p=strstr(p,"ID=\""));p+=4) {
+        char *end;unsigned long id=strtoul(p+4,&end,10);
+        if(end==p+4 || *end!='"' || id>=UINT32_MAX){fprintf(stderr,"Unsupported XML ID\n");exit(1);}
+        if(id>=next_id)next_id=(uint32_t)id+1;
+    }
+    for(const char *p=xml;(p=strstr(p,"<string>"));) {
+        const char *end=strstr(p+8,"</string>");if(!end)exit(1);
+        size_t len=(size_t)(end-(p+8));uint64_t h=string_hash(p+8,len);size_t slot=h%BUCKETS,row=buckets[slot];
+        for(;row!=SIZE_MAX;row=rows[row].next)if(rows[row].hash==h && rows[row].len==len && !memcmp(rows[row].text,p+8,len))break;
+        if(row==SIZE_MAX) {
+            if(count==capacity){capacity*=2;rows=realloc(rows,capacity*sizeof(*rows));if(!rows)exit(1);}
+            row=count++;rows[row]=(struct literal){p+8,len,0,buckets[slot],h,0,false,false};buckets[slot]=row;
+        }
+        /* Pongo's prelink lookup scans CFBundleIdentifier using literal
+         * <string> tags. Keep every occurrence of those values literal,
+         * including dependency references that appear before the identity. */
+        const char *before=p;
+        while(before>xml && (before[-1]==' ' || before[-1]=='\t' || before[-1]=='\r' || before[-1]=='\n'))before--;
+        const char identity[]="<key>CFBundleIdentifier</key>";
+        if((size_t)(before-xml)>=sizeof(identity)-1 &&
+           !memcmp(before-(sizeof(identity)-1),identity,sizeof(identity)-1))rows[row].identifier=true;
+        rows[row].count++;p=end+9;
+    }
+    for(size_t i=0;i<count;i++)if(rows[i].count>1 && rows[i].len>=40 && !rows[i].identifier) {
+        if(next_id==UINT32_MAX)exit(1);rows[i].id=next_id++;
+    }
+    size_t original=strlen(xml);if(original>SIZE_MAX/2-1)exit(1);
+    char *out=malloc(original*2+1),*dst=out;if(!out)exit(1);const char *cursor=xml,*p=xml;
+    while((p=strstr(p,"<string>"))) {
+        const char *end=strstr(p+8,"</string>");size_t len=(size_t)(end-p-8);
+        uint64_t h=string_hash(p+8,len);size_t row=buckets[h%BUCKETS];
+        for(;row!=SIZE_MAX;row=rows[row].next)if(rows[row].hash==h && rows[row].len==len && !memcmp(rows[row].text,p+8,len))break;
+        if(row==SIZE_MAX)exit(1);
+        memcpy(dst,cursor,(size_t)(p-cursor));dst+=p-cursor;
+        if(rows[row].count>1 && len>=40 && !rows[row].identifier) {
+            if(rows[row].seen)dst=xml_string_tag(dst,out+original*2+1,"<string IDREF=\"%u\"/>",rows[row].id);
+            else {
+                dst=xml_string_tag(dst,out+original*2+1,"<string ID=\"%u\">",rows[row].id);
+                memcpy(dst,p+8,len);dst+=len;memcpy(dst,"</string>",9);dst+=9;rows[row].seen=true;
+            }
+        } else {memcpy(dst,p,(size_t)(end+9-p));dst+=end+9-p;}
+        p=end+9;cursor=p;
+    }
+    strcpy(dst,cursor);free(rows);
+    if(strlen(out)>original){free(out);return strdup(xml);}return out;
+}
+
 /* Find a gap that fits 'needed' bytes, prefer smallest fit */
 static struct gap *find_best_gap(struct gap *gaps, int ngap, uint64_t needed,
                                  uint64_t *used_addrs, int nused)
@@ -487,6 +553,12 @@ struct placement {
     uint64_t texec_vm, texec_fo;     /* __TEXT_EXEC */
     uint64_t data_vm, data_fo;       /* __DATA */
     uint64_t dconst_vm, dconst_fo;   /* __DATA_CONST */
+    uint64_t text_header_size, text_payload_vm, text_payload_fo;
+    uint64_t text_header_span;bool slim_header;
+    uint64_t exec_split, exec_tail_vm, exec_tail_fo;
+    uint64_t head_veneer_vm, head_veneer_fo, head_veneer_end;
+    uint64_t tail_veneer_vm, tail_veneer_fo, tail_veneer_end;
+    uint64_t text_payload_size, dconst_payload_offset; /* compact fallback only */
 };
 
 static void copy_and_fixup_segment(uint8_t *dst, struct kernel *src_k,
@@ -559,6 +631,133 @@ static void rewrite_kext_header(uint8_t *out, uint64_t header_fo,
         }
         off += lc->cmdsize;
     }
+}
+
+/* Keep the sequential header chain small when its zero tail cannot hold the
+ * donor strings. Move __TEXT's sections into the existing read-only
+ * __DATA_CONST allocation; the number/size of load commands stays unchanged.
+ * This path is used only when the original placement cannot fit. */
+static void compact_text_header(uint8_t *out, struct placement *p,uint64_t header_fo) {
+    if (!p->text_header_size) return;
+    struct mach_header_64 *mh=(void *)(out+header_fo);
+    uint8_t *commands=malloc(mh->sizeofcmds+sizeof(struct segment_command_64)+MAX_SECTS*sizeof(struct section_64));
+    uint8_t sections[MAX_SECTS*sizeof(struct section_64)];
+    unsigned count=0;uint64_t off=32;
+    for(uint32_t i=0;i<mh->ncmds;i++) {
+        struct load_command *lc=(void *)((uint8_t *)mh+off);
+        if(lc->cmd==LC_SEGMENT_64) {
+            struct segment_command_64 *sc=(void *)lc;
+            if(!strcmp(sc->segname,"__TEXT")) {
+                count=sc->nsects;
+                if(count>MAX_SECTS)exit(1);
+                memcpy(sections,sc+1,count*sizeof(struct section_64));
+                struct section_64 *sec=(void *)sections;
+                for(unsigned j=0;j<count;j++) {
+                    uint64_t delta=sec[j].addr-p->text_vm;
+                    if(delta<p->text_header_size || sec[j].size>p->text_payload_size ||
+                       delta-p->text_header_size>p->text_payload_size-sec[j].size) {
+                        fprintf(stderr,"Unsupported compact __TEXT section\n");exit(1);
+                    }
+                    sec[j].addr=p->text_payload_vm+delta-p->text_header_size;
+                    sec[j].offset=(uint32_t)(sec[j].addr-p->text_vm);
+                    memset(sec[j].segname,0,16);memcpy(sec[j].segname,"__DATA_CONST",12);
+                }
+            }
+        }
+        off+=lc->cmdsize;
+    }
+    off=32;uint64_t used=0;
+    uint8_t tail_command[sizeof(struct segment_command_64)+MAX_SECTS*sizeof(struct section_64)];
+    uint32_t tail_size=0;
+    for(uint32_t i=0;i<mh->ncmds;i++) {
+        struct load_command *lc=(void *)((uint8_t *)mh+off);
+        uint32_t size=lc->cmdsize;
+        if(lc->cmd==LC_SEGMENT_64 && !strcmp(((struct segment_command_64 *)lc)->segname,"__TEXT")) {
+            struct segment_command_64 sc=*(struct segment_command_64 *)lc;
+            sc.nsects=0;sc.cmdsize=sizeof(sc);
+            sc.filesize=sc.vmsize=p->text_header_span?p->text_header_span:(p->text_header_size+sizeof(struct segment_command_64)+sizeof(struct section_64)+63)&~63ULL;
+            memcpy(commands+used,&sc,sizeof(sc));used+=sizeof(sc);
+        } else if(p->exec_split && lc->cmd==LC_SEGMENT_64 && !strcmp(((struct segment_command_64 *)lc)->segname,"__TEXT_EXEC")) {
+            struct segment_command_64 *original=(void *)lc;
+            struct segment_command_64 *head=(void *)(commands+used),*tail=(void *)tail_command;
+            *head=*original;*tail=*original;
+            head->nsects=tail->nsects=0;
+            head->filesize=head->vmsize=p->head_veneer_vm-p->texec_vm;
+            tail->vmaddr=p->exec_tail_vm;tail->fileoff=p->exec_tail_vm-p->text_vm;
+            tail->filesize=tail->vmsize=p->tail_veneer_vm-p->exec_tail_vm;
+            memset(tail->segname,0,16);memcpy(tail->segname,"__TEXT_EXEC2",12);
+            struct section_64 *secs=(void *)(original+1),*hs=(void *)(head+1),*ts=(void *)(tail+1);
+            for(uint32_t j=0;j<original->nsects;j++) {
+                uint64_t delta=secs[j].addr-original->vmaddr;
+                if(delta<p->exec_split) {
+                    hs[head->nsects]=secs[j];
+                    if(secs[j].size>p->exec_split-delta)hs[head->nsects].size=p->exec_split-delta;
+                    head->nsects++;
+                }
+                if(delta+secs[j].size>p->exec_split) {
+                    uint64_t start=delta<p->exec_split?p->exec_split:delta;
+                    ts[tail->nsects]=secs[j];
+                    ts[tail->nsects].addr=p->exec_tail_vm+start-p->exec_split;
+                    ts[tail->nsects].offset=(uint32_t)(ts[tail->nsects].addr-p->text_vm);
+                    ts[tail->nsects].size=delta+secs[j].size-start;
+                    memset(ts[tail->nsects].segname,0,16);memcpy(ts[tail->nsects].segname,"__TEXT_EXEC2",12);
+                    tail->nsects++;
+                }
+            }
+            head->cmdsize=sizeof(*head)+head->nsects*sizeof(*hs);
+            tail->cmdsize=sizeof(*tail)+tail->nsects*sizeof(*ts);
+            used+=head->cmdsize;tail_size=tail->cmdsize;
+        } else {
+            memcpy(commands+used,lc,size);
+            if(lc->cmd==LC_SEGMENT_64 && !strcmp(((struct segment_command_64 *)lc)->segname,"__DATA_CONST")) {
+                struct segment_command_64 *sc=(void *)(commands+used);
+                sc->nsects+=count;sc->cmdsize+=count*sizeof(struct section_64);
+                sc->filesize=sc->vmsize=p->dconst_payload_offset+p->text_payload_size;
+                memcpy(commands+used+size,sections,count*sizeof(struct section_64));
+                size+=count*sizeof(struct section_64);
+            }
+            used+=size;
+        }
+        off+=lc->cmdsize;
+    }
+    if(tail_size) {memcpy(commands+used,tail_command,tail_size);used+=tail_size;}
+    uint64_t extra=tail_size?sizeof(struct segment_command_64)+sizeof(struct section_64):0;
+    if(used!=mh->sizeofcmds+extra) {fprintf(stderr,"Compact header size mismatch\n");exit(1);}
+    memcpy((uint8_t *)mh+32,commands,used);free(commands);
+    mh->sizeofcmds=(uint32_t)used;if(tail_size)mh->ncmds++;
+}
+
+/* Last-resort header representation for a smaller sequential tail. The
+ * enclosing segments still describe every code/data byte. Retain executable
+ * section metadata and loader-consumed init/term/typed-allocation sections;
+ * discard only descriptors for ordinary strings/data/GOT/constant payloads.
+ * Empty symbol-table commands carry no surviving symbols or relocations. */
+static bool slim_keep_section(const struct section_64 *s) {
+    const char *drop[]={"__cstring","__const","__got","__data","__common"};
+    for(size_t i=0;i<sizeof(drop)/sizeof(drop[0]);i++)if(!strncmp(s->sectname,drop[i],16))return false;
+    return true; /* Unknown sections are retained, never silently discarded. */
+}
+static size_t slim_header(uint8_t *header,bool rewrite) {
+    struct mach_header_64 *mh=(void *)header;
+    uint8_t *commands=malloc(mh->sizeofcmds);if(!commands)exit(1);
+    size_t off=32,used=0;uint32_t count=0;
+    for(uint32_t i=0;i<mh->ncmds;i++) {
+        struct load_command *lc=(void *)(header+off);
+        if(lc->cmd==LC_SEGMENT_64) {
+            struct segment_command_64 *old=(void *)lc,*sc=(void *)(commands+used);
+            *sc=*old;sc->nsects=0;
+            struct section_64 *sec=(void *)(old+1),*next=(void *)(sc+1);
+            for(uint32_t j=0;j<old->nsects;j++)if(slim_keep_section(&sec[j]))next[sc->nsects++]=sec[j];
+            sc->cmdsize=sizeof(*sc)+sc->nsects*sizeof(*next);used+=sc->cmdsize;count++;
+        } else if(lc->cmd==LC_SYMTAB || lc->cmd==0xb) {
+            for(size_t j=8;j<lc->cmdsize;j++)if(header[off+j]) {
+                fprintf(stderr,"Cannot slim nonempty donor symbol commands\n");exit(1);
+            }
+        } else {memcpy(commands+used,lc,lc->cmdsize);used+=lc->cmdsize;count++;}
+        off+=lc->cmdsize;
+    }
+    if(rewrite){memcpy(header+32,commands,used);mh->ncmds=count;mh->sizeofcmds=(uint32_t)used;}
+    free(commands);return 32+used;
 }
 
 /* Fix up KASLR-tracked pointers in DATA and DATA_CONST regions */
@@ -769,7 +968,14 @@ static uint64_t translate(struct kernel *src, struct kernel *dst,
         struct seg_info *s = &ki->segs[i];
         uint64_t base = placed_base(s->name, pl);
         if (base && value >= s->vmaddr && value - s->vmaddr < s->vmsize)
-            return base + value - s->vmaddr;
+            {
+            uint64_t delta=value-s->vmaddr;
+            if(pl->exec_split && !strcmp(s->name,"__TEXT_EXEC") && delta>=pl->exec_split)
+                return pl->exec_tail_vm+delta-pl->exec_split;
+            if(pl->text_header_size && !strcmp(s->name,"__TEXT") && delta>=pl->text_header_size)
+                return pl->text_payload_vm+delta-pl->text_header_size;
+            return base+delta;
+        }
     }
     uint64_t exported = named_symbol(src,dst,value);
     if (exported) return exported;
@@ -807,7 +1013,8 @@ static void fixup_instructions(uint8_t *out, struct kernel *src, struct kernel *
         int64_t sf = vm_to_fileoff(src,s->vmaddr);
         for (uint64_t i = 0; i + 4 <= s->filesize; i += 4) {
             uint32_t w = read32(src->data + sf + i), patched = w;
-            uint64_t pc = s->vmaddr + i, npc = pl->texec_vm + i;
+            uint64_t pc = s->vmaddr + i, npc = translate(src,dst,ki,pl,pc);
+            uint64_t output_fo=(pl->exec_split && i>=pl->exec_split)?pl->exec_tail_fo+i-pl->exec_split:pl->texec_fo+i;
             if ((w & 0x9f000000) == 0x90000000) {
                 if (i + 8 > s->filesize) { fprintf(stderr,"Truncated ADRP pair\n"); exit(1); }
                 uint32_t next = read32(src->data + sf + i + 4), rd = w & 31;
@@ -827,8 +1034,8 @@ static void fixup_instructions(uint8_t *out, struct kernel *src, struct kernel *
                 uint32_t imm21 = (uint32_t)pages & 0x1fffff;
                 patched = (w & ~0x60ffffe0U) | ((imm21 & 3) << 29) | ((imm21 >> 2) << 5);
                 next = (next & ~(4095U << 10)) | (((mapped & 4095) >> (load ? 3 : 0)) << 10);
-                write32(out + pl->texec_fo + i,patched);
-                write32(out + pl->texec_fo + i + 4,next);
+                write32(out + output_fo,patched);
+                write32(out + output_fo + 4,next);
                 pairs++; i += 4; continue;
             }
             if ((w & 0x9f000000) == 0x10000000) {
@@ -848,11 +1055,25 @@ static void fixup_instructions(uint8_t *out, struct kernel *src, struct kernel *
                 if (bits) {
                     int64_t off = sign_extend((w >> field) & ((1U << bits)-1),bits)*4;
                     uint64_t mapped = translate(src,dst,ki,pl,pc + off);
-                    patched = encode_delta(w,(int64_t)mapped-(int64_t)npc,bits,2,field);
+                    int64_t delta=(int64_t)mapped-(int64_t)npc;
+                    if(pl->exec_split && bits!=26 &&
+                       (delta/4<-(1LL<<(bits-1)) || delta/4>=(1LL<<(bits-1)))) {
+                        if((w&0x3b000000)==0x18000000) {
+                            fprintf(stderr,"Split literal load requires unsupported relocation\n");exit(1);
+                        }
+                        bool tail=i>=pl->exec_split;
+                        uint64_t *v=tail?&pl->tail_veneer_vm:&pl->head_veneer_vm;
+                        uint64_t *f=tail?&pl->tail_veneer_fo:&pl->head_veneer_fo;
+                        uint64_t end=tail?pl->tail_veneer_end:pl->head_veneer_end;
+                        if(*v+4>end) {fprintf(stderr,"Split branch veneer pool exhausted\n");exit(1);}
+                        write32(out+*f,encode_delta(0x14000000,(int64_t)mapped-(int64_t)*v,26,2,0));
+                        delta=(int64_t)*v-(int64_t)npc;*v+=4;*f+=4;
+                    }
+                    patched = encode_delta(w,delta,bits,2,field);
                     relatives++;
                 }
             }
-            write32(out + pl->texec_fo + i,patched);
+            write32(out + output_fo,patched);
         }
     }
     printf("  Relocated %u ADRP pairs and %u other PC-relative instructions\n",pairs,relatives);
@@ -1237,12 +1458,66 @@ int main(int argc, char **argv) {
     for(int i=0;i<n_pt;i++)if(chain_end>=pt_gaps[i].vmaddr &&
         chain_end-pt_gaps[i].vmaddr<=pt_gaps[i].size &&
         header_bytes<=pt_gaps[i].size-(chain_end-pt_gaps[i].vmaddr))header_gap=&pt_gaps[i];
-    if(!header_gap) { fprintf(stderr,"No free tail at the sequential header-chain end\n");return 1; }
+    /* A receiver may have enough room for the original headers/strings but
+     * still require a split RX allocation. Reserve compact-header capacity
+     * for the extra segment command in that case too. Keep the original
+     * placement path when each donor executable fits an existing RX gap. */
+    if(header_gap) {
+        uint64_t largest_rx=0;
+        for(int j=0;j<n_te;j++)if(te_gaps[j].size>largest_rx)largest_rx=te_gaps[j].size;
+        for(int j=0;j<nkcode;j++)if(kernel_code[j].size>largest_rx)largest_rx=kernel_code[j].size;
+        for(int i=0;i<kext_count;i++)for(int j=0;j<kexts[i].ki.nseg;j++)
+            if(!strcmp(kexts[i].ki.segs[j].name,"__TEXT_EXEC") &&
+               kexts[i].ki.segs[j].filesize>largest_rx)header_gap=NULL;
+    }
+    if(!header_gap) {
+        header_bytes=0;
+        for(int i=0;i<kext_count;i++) {
+            struct placement *p=&placements[i];
+            int64_t f=vm_to_fileoff(&src,kexts[i].ki.load_addr);
+            struct mach_header_64 *mh=(void *)(src.data+f);
+            p->text_header_size=32+mh->sizeofcmds;
+            header_bytes+=(p->text_header_size+sizeof(struct segment_command_64)+sizeof(struct section_64)+63)&~63ULL;
+            for(int j=0;j<kexts[i].ki.nseg;j++) {
+                struct seg_info *seg=&kexts[i].ki.segs[j];
+                if(!strcmp(seg->name,"__TEXT")) {
+                    if(p->text_header_size>seg->filesize)exit(1);
+                    p->text_payload_size=seg->filesize-p->text_header_size;
+                }
+                if(!strcmp(seg->name,"__DATA_CONST"))
+                    p->dconst_payload_offset=(seg->vmsize+7)&~7ULL;
+            }
+        }
+        for(int i=0;i<n_pt;i++)if(chain_end>=pt_gaps[i].vmaddr &&
+            chain_end-pt_gaps[i].vmaddr<=pt_gaps[i].size &&
+            header_bytes<=pt_gaps[i].size-(chain_end-pt_gaps[i].vmaddr))header_gap=&pt_gaps[i];
+        if(!header_gap) {
+            uint64_t largest_rx=0;header_bytes=0;
+            for(int j=0;j<n_te;j++)if(te_gaps[j].size>largest_rx)largest_rx=te_gaps[j].size;
+            for(int j=0;j<nkcode;j++)if(kernel_code[j].size>largest_rx)largest_rx=kernel_code[j].size;
+            for(int i=0;i<kext_count;i++) {
+                struct placement *p=&placements[i];struct kext_info *ki=&kexts[i].ki;
+                int64_t f=vm_to_fileoff(&src,ki->load_addr);
+                size_t size=slim_header(src.data+f,false);bool split=false;
+                for(int j=0;j<ki->nseg;j++)if(!strcmp(ki->segs[j].name,"__TEXT_EXEC") && ki->segs[j].filesize>largest_rx)split=true;
+                if(split)size+=sizeof(struct segment_command_64)+sizeof(struct section_64);
+                p->slim_header=true;p->text_header_span=(size+63)&~63ULL;header_bytes+=p->text_header_span;
+            }
+            for(int i=0;i<n_pt;i++)if(chain_end>=pt_gaps[i].vmaddr &&
+                chain_end-pt_gaps[i].vmaddr<=pt_gaps[i].size &&
+                header_bytes<=pt_gaps[i].size-(chain_end-pt_gaps[i].vmaddr))header_gap=&pt_gaps[i];
+            if(!header_gap){fprintf(stderr,"No free tail for loader-preserving slim headers\n");return 1;}
+            printf("Using slim header metadata; retaining all segment bytes and loader sections\n");
+        }
+        printf("Using compact donor headers; moving strings into read-only data allocations\n");
+    }
     uint64_t skip=chain_end-header_gap->vmaddr;
     header_gap->vmaddr+=skip;header_gap->fileoff+=skip;header_gap->size-=skip;
     for(int i=0;i<kext_count;i++) {
         uint64_t size=0;
         for(int j=0;j<kexts[i].ki.nseg;j++)if(!strcmp(kexts[i].ki.segs[j].name,"__TEXT"))size=kexts[i].ki.segs[j].filesize;
+        if(placements[i].text_header_size)size=placements[i].text_header_size+sizeof(struct segment_command_64)+sizeof(struct section_64);
+        if(placements[i].text_header_span)size=placements[i].text_header_span;
         size=(size+63)&~63ULL;
         placements[i].text_vm=header_gap->vmaddr;placements[i].text_fo=header_gap->fileoff;
         header_gap->vmaddr+=size;header_gap->fileoff+=size;header_gap->size-=size;
@@ -1284,6 +1559,33 @@ int main(int argc, char **argv) {
             g=find_best_gap(kernel_code,nkcode,texec_size,used_kcode,nused_kcode);
             if(g) {used_kcode[nused_kcode++]=g->vmaddr;printf("  Using unsectioned kernel RX padding\n");}
         }
+        if(!g && pl->text_header_size) {
+            /* A split RX image retains every source byte. The head falls
+             * through a new B instruction into the tail; all source PC-relative
+             * references use translate() so cross-split branches remain valid. */
+            struct gap *head=NULL;
+            for(int j=0;j<nkcode;j++)if(kernel_code[j].size>0x1000 &&
+                (!head || kernel_code[j].size>head->size))head=&kernel_code[j];
+            if(head) {
+                uint64_t split=(head->size-4)&~0xfffULL;
+                int64_t sf=0;
+                for(int j=0;j<ki->nseg;j++)if(!strcmp(ki->segs[j].name,"__TEXT_EXEC"))sf=vm_to_fileoff(&src,ki->segs[j].vmaddr);
+                if(split && (read32(src.data+sf+split-4)&0x9f000000)==0x90000000)split-=4;
+                if(split && split<texec_size) {
+                    struct gap *tail=find_best_gap(te_gaps,n_te,texec_size-split+0x400,used_te,nused_te);
+                    if(tail) {
+                        pl->exec_split=split;pl->exec_tail_vm=tail->vmaddr;pl->exec_tail_fo=tail->fileoff;
+                        static struct gap head_copy;head_copy=*head;g=&head_copy;
+                        pl->head_veneer_vm=head->vmaddr+split+4;pl->head_veneer_fo=head->fileoff+split+4;
+                        pl->head_veneer_end=head->vmaddr+head->size;
+                        pl->tail_veneer_vm=tail->vmaddr+texec_size-split;pl->tail_veneer_fo=tail->fileoff+texec_size-split;
+                        pl->tail_veneer_end=pl->tail_veneer_vm+0x400;
+                        head->size=0;
+                        printf("  Split RX image at +%llx; tail %llx\n",(unsigned long long)split,(unsigned long long)pl->exec_tail_vm);
+                    }
+                }
+            }
+        }
         if (!g) { fprintf(stderr, "No gap for %s __TEXT_EXEC\n", kexts[i].short_name); return 1; }
         pl->texec_vm = g->vmaddr;
         pl->texec_fo = g->fileoff;
@@ -1300,6 +1602,7 @@ int main(int argc, char **argv) {
         printf("  __DATA -> gap at %llx\n", (unsigned long long)g->vmaddr);
 
         /* __DATA_CONST */
+        if(pl->text_header_size)dconst_size=pl->dconst_payload_offset+pl->text_payload_size;
         g = NULL;
         g=find_best_gap(kernel_const,nkconst,dconst_size,used_kconst,nused_kconst);
         if(g) {used_kconst[nused_kconst++]=g->vmaddr;printf("  Using unsectioned kernel constant padding\n");}
@@ -1318,10 +1621,23 @@ int main(int argc, char **argv) {
                 /* Copy the kext Mach-O header from source */
                 int64_t src_fo = vm_to_fileoff(&src, seg->vmaddr);
                 if (src_fo >= 0 && seg->filesize > 0)
-                    memcpy(out + pl->text_fo, src.data + src_fo, seg->filesize);
+                    {
+                        uint64_t size=pl->text_header_size?pl->text_header_size:seg->filesize;
+                        if(!pl->slim_header)memcpy(out+pl->text_fo,src.data+src_fo,size);
+                        if(pl->text_header_size) {
+                            pl->text_payload_vm=pl->dconst_vm+pl->dconst_payload_offset;
+                            pl->text_payload_fo=pl->dconst_fo+pl->dconst_payload_offset;
+                            memcpy(out+pl->text_payload_fo,src.data+src_fo+size,pl->text_payload_size);
+                        }
+                    }
             } else if (strcmp(seg->name, "__TEXT_EXEC") == 0) {
                 dst_fo = pl->texec_fo;
-                copy_and_fixup_segment(out, &src, seg, dst_fo, pl->texec_vm);
+                if(pl->exec_split) {
+                    int64_t sf=vm_to_fileoff(&src,seg->vmaddr);
+                    memcpy(out+dst_fo,src.data+sf,pl->exec_split);
+                    memcpy(out+pl->exec_tail_fo,src.data+sf+pl->exec_split,seg->filesize-pl->exec_split);
+                    write32(out+dst_fo+pl->exec_split,encode_delta(0x14000000,(int64_t)pl->exec_tail_vm-(int64_t)(pl->texec_vm+pl->exec_split),26,2,0));
+                } else copy_and_fixup_segment(out, &src, seg, dst_fo, pl->texec_vm);
             } else if (strcmp(seg->name, "__DATA") == 0) {
                 dst_fo = pl->data_fo;
                 /* DATA filesize might be less than vmsize (bss/common) */
@@ -1337,7 +1653,22 @@ int main(int argc, char **argv) {
         fixup_instructions(out, &src, &dst, ki, pl);
 
         /* Rewrite inner Mach-O header */
-        rewrite_kext_header(out, pl->text_fo, ki, pl, true);
+        if(pl->slim_header) {
+            /* Never copy the larger source header into the smaller live
+             * slot, even temporarily: construct it out of line first. */
+            size_t capacity=pl->text_header_size+sizeof(struct segment_command_64)+MAX_SECTS*sizeof(struct section_64);
+            uint8_t *header=calloc(1,capacity);if(!header)exit(1);
+            int64_t f=vm_to_fileoff(&src,ki->load_addr);
+            memcpy(header,src.data+f,pl->text_header_size);
+            rewrite_kext_header(header,0,ki,pl,true);
+            compact_text_header(header,pl,0);
+            size_t bytes=slim_header(header,true);
+            if(bytes>pl->text_header_span){fprintf(stderr,"Slim donor header exceeds reserved slot\n");exit(1);}
+            memcpy(out+pl->text_fo,header,bytes);free(header);
+        } else {
+            rewrite_kext_header(out,pl->text_fo,ki,pl,true);
+            compact_text_header(out,pl,pl->text_fo);
+        }
 
         /* Fix up pointers */
         uint32_t *new_offsets;
@@ -1440,7 +1771,21 @@ int main(int argc, char **argv) {
             if (out[i] != 0) break;
             null_at_end++;
         }
-        if (expand > null_at_end) {
+        if (expand >= null_at_end) {
+            /* Some receivers need compaction before even the relocation
+             * table fits. Preserve Pongo-visible bundle identifiers here too. */
+            char *compact=intern_plist_strings((char *)out+dst_pi_off);
+            size_t bytes=strlen(compact);
+            if(bytes>=dst_pi_max){free(compact);fprintf(stderr,"Invalid compact prelink plist\n");return 1;}
+            memcpy(out+dst_pi_off,compact,bytes);memset(out+dst_pi_off+bytes,0,dst_pi_max-bytes);free(compact);
+            kaslr_key=strstr((char *)out+dst_pi_off,"_PrelinkLinkKASLROffsets");
+            data_tag=strstr(kaslr_key,"<data");data_content=strchr(data_tag,'>')+1;
+            data_end=strstr(data_content,"</data>");
+            data_end_abs=(size_t)(data_end-(char *)out);tail_len=pi_end_off-data_end_abs;
+            null_at_end=dst_pi_max-bytes;
+            printf("Compacted prelink strings before relocation-table expansion\n");
+        }
+        if (expand >= null_at_end) {
             fprintf(stderr, "Not enough space in __PRELINK_INFO for expanded KASLR table\n");
             return 1;
         }
@@ -1483,6 +1828,10 @@ int main(int argc, char **argv) {
         char *entry = expand_xml(orig,src_plist,0); free(orig);
         entry = set_xml_address(entry,"_PrelinkExecutableLoadAddr",pl->text_vm);
         entry = set_xml_address(entry,"_PrelinkExecutableSourceAddr",pl->text_vm);
+        if(pl->text_header_size) {
+            uint64_t span=(pl->text_header_size+sizeof(struct segment_command_64)+sizeof(struct section_64)+63)&~63ULL;
+            entry=set_xml_address(entry,"_PrelinkExecutableSize",pl->text_header_span?pl->text_header_span:span);
+        }
         uint64_t kmod = 0;
         for (int j=0;j<ki->nseg;j++)
             if (!strcmp(ki->segs[j].name,"__DATA"))
@@ -1496,6 +1845,17 @@ int main(int argc, char **argv) {
 
     /* Check space */
     size_t space_after = dst_pi_max - pi_len;
+    if(total_insert>=space_after) {
+        char *compact=intern_plist_strings(pi_ptr);size_t bytes=strlen(compact);
+        if(bytes>=dst_pi_max){free(compact);fprintf(stderr,"Invalid compact prelink plist\n");return 1;}
+        printf("Interned repeated prelink strings: %zu -> %zu bytes\n",pi_len,bytes);
+        memcpy(pi_ptr,compact,bytes);memset(pi_ptr+bytes,0,dst_pi_max-bytes);free(compact);
+        pi_len=bytes;space_after=dst_pi_max-pi_len;
+        array_key=strstr(pi_ptr,"<key>_PrelinkInfoDictionary</key>");
+        array_start=array_key?strstr(array_key,"<array"):NULL;
+        last_array_end=array_start?(char *)xml_end(array_start)-8:NULL;
+        if(!last_array_end){fprintf(stderr,"Lost prelink array during XML compaction\n");return 1;}
+    }
     if (total_insert >= space_after) {
         fprintf(stderr, "Not enough space in __PRELINK_INFO for kext entries (%zu needed, %zu available)\n",
                 total_insert, space_after);
