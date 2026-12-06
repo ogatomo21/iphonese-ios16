@@ -52,31 +52,50 @@ jobs:
             echo "OUTPUT_IPSW=iPhone_4.0_64bit_${IOS_VERSION}_${BUILD}_Restore.ipsw"
           } >> "$GITHUB_ENV"
 
+      - name: Cache build tools (bin/)
+        uses: actions/cache@v4
+        with:
+          path: bin
+          # setup_tools() lives in build-ipsw.sh and compiles every tool
+          # into bin/ from source on each run. Cache bin/ so repeat runs
+          # skip the clones and compiles entirely; any change to the
+          # script or patchsrc/ invalidates the cache.
+          key: bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('patchsrc/**', 'build-ipsw.sh') }}
+
       - name: Free disk space
         if: runner.environment == 'github-hosted'
         run: |
           df -h
 
-          # Remove unused simulators
+          free_gib() { df -k . | awk 'NR==2 {print int($4 / 1024 / 1024)}'; }
+          echo "Free before cleanup: $(free_gib) GiB"
+
+          # Cheap, high-yield removals first, in parallel. Deleting whole
+          # Xcode installs (tens of GiB) is what made this step take 6+
+          # minutes, so only do it if the quick pass is not enough.
           xcrun simctl shutdown all || true
           xcrun simctl delete all || true
-          sudo xcrun simctl runtime delete all || true
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/local/share/dotnet &
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches &
+          wait
 
-          # Remove unused Xcode installations
-          ACTIVE_XCODE="$(xcode-select -p)"
-          ACTIVE_XCODE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ACTIVE_XCODE")"
+          if [ "$(free_gib)" -lt 55 ]; then
+            echo "Still below 55 GiB, removing simulator runtimes and unused Xcode installs"
+            sudo xcrun simctl runtime delete all || true
 
-          for app in /Applications/Xcode*.app; do
-            [ -d "$app" ] || continue
-            REAL_APP="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$app")"
-            if [[ "$ACTIVE_XCODE" != "$REAL_APP/"* ]]; then
-              sudo rm -rf "$app"
-            fi
-          done
+            ACTIVE_XCODE="$(xcode-select -p)"
+            ACTIVE_XCODE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ACTIVE_XCODE")"
 
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /usr/local/share/dotnet
-          sudo rm -rf /Library/Developer/CoreSimulator/Caches
+            for app in /Applications/Xcode*.app; do
+              [ -d "$app" ] || continue
+              REAL_APP="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$app")"
+              if [[ "$ACTIVE_XCODE" != "$REAL_APP/"* ]]; then
+                sudo rm -rf "$app" &
+              fi
+            done
+            wait
+          fi
 
           df -h
 
@@ -99,17 +118,16 @@ jobs:
             exit 1
           fi
 
-      - name: Download iPhone SE iOS 15.8.8
-        run: |
-          curl -fL --retry 5 --retry-delay 5 \
-            -o iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw \
-            "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw"
-
-      - name: Download iPhone 8 / iPad 5 IPSWs
+      - name: Download IPSWs (parallel)
         env:
           IOS_VERSION: ${{ inputs.ios_version }}
         run: |
           set -euo pipefail
+
+          # All three IPSWs at once; sequential downloads took ~5.5 min.
+          curl -fL --retry 5 --retry-delay 5 \
+            -o iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw \
+            "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw" &
 
           # File names must match the ones build-ipsw.sh expects for the
           # chosen version, so take the URL (and its file name) from the
@@ -135,15 +153,25 @@ jobs:
           PYEOF
           )"
             echo "Downloading $url"
-            curl -fL --retry 5 --retry-delay 5 -O "$url"
+            curl -fL --retry 5 --retry-delay 5 -O "$url" &
           done
+
+          wait
+          ls -lh *.ipsw
 
       - name: Verify input files
         run: |
+          # A full unzip -tq CRC pass over ~15 GiB took ~3 min and only
+          # duplicates what the build's own unzip will catch. Check
+          # presence and plausible sizes instead.
           ls -lh *.ipsw
 
           for file in *.ipsw; do
-            unzip -tq "$file"
+            size=$(stat -f%z "$file")
+            if [ "$size" -lt 1000000000 ]; then
+              echo "::error::$file looks truncated ($size bytes)"
+              exit 1
+            fi
           done
 
           df -h
