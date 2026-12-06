@@ -53,6 +53,12 @@ setup_tools() (
         gcc "$scratch/kerneldiff.c" -o "$scratch/kerneldiff2"
         install -m 0755 "$scratch/kerneldiff2" bin/kerneldiff2
     fi
+    if [[ ! -x bin/lzfse ]]; then
+        git clone https://github.com/lzfse/lzfse "$scratch/lzfse-src"
+        make -C "$scratch/lzfse-src" install INSTALL_PREFIX="$scratch/lzfse-install"
+        install -m 0755 "$scratch/lzfse-install/bin/lzfse" bin/lzfse
+        rm -rf "$scratch/lzfse-src" "$scratch/lzfse-install"
+    fi
     if [[ ! -x bin/apfs-tool ]]; then
         git clone https://github.com/LukeZGD/libdmg-apfs "$scratch/libdmg-apfs"
         make -C "$scratch/libdmg-apfs"
@@ -182,6 +188,14 @@ else
 fi
 
 unzip $SE_IPSW -d tmp1
+# Samsung (N69u / S8000) units panic in Wi-Fi reset recovery on iOS 16
+# ("WiFi Dext Crash Recovery during Reset", issue #13): their stock
+# device tree lacks the apcie reset/power properties the TSMC (N69)
+# tree has. Align them before anything else consumes tmp1.
+# See patchsrc/dtpatch.py for what is changed and why. The N69 tree
+# is not touched.
+python3 patchsrc/dtpatch.py tmp1/Firmware/all_flash/DeviceTree.n69uap.im4p tmp1/Firmware/all_flash/DeviceTree.n69uap.patched.im4p
+mv tmp1/Firmware/all_flash/DeviceTree.n69uap.patched.im4p tmp1/Firmware/all_flash/DeviceTree.n69uap.im4p
 unzip $IPHONE_IPSW -d tmp2
 rm -rf tmp2/$CRYPTEX_NAME_IPHONE
 mkdir -p work

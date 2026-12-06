@@ -1,7 +1,20 @@
-name: Build iPhone SE iOS 16.1 IPSW
+name: Build iPhone SE iOS 16 IPSW
 
 on:
   workflow_dispatch:
+    inputs:
+      ios_version:
+        description: "iOS version to build"
+        required: true
+        default: "16.1"
+        type: choice
+        options:
+          - "16.1"
+          - "16.2"
+          - "16.3"
+          - "16.4"
+          - "16.5"
+          - "16.6"
 
 permissions:
   contents: read
@@ -11,12 +24,33 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 180
 
-    env:
-      OUTPUT_IPSW: iPhone_4.0_64bit_16.1_20B82_Restore.ipsw
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve version
+        env:
+          IOS_VERSION: ${{ inputs.ios_version }}
+        run: |
+          # build-ipsw.sh asks interactively (options 1-6) and uses fixed
+          # per-version file names. Map the chosen version to its menu
+          # number and build number here; the build step feeds the number
+          # to the script on stdin.
+          case "$IOS_VERSION" in
+            16.1) OPTION_NUM=1; BUILD=20B82 ;;
+            16.2) OPTION_NUM=2; BUILD=20C65 ;;
+            16.3) OPTION_NUM=3; BUILD=20D47 ;;
+            16.4) OPTION_NUM=4; BUILD=20E247 ;;
+            16.5) OPTION_NUM=5; BUILD=20F66 ;;
+            16.6) OPTION_NUM=6; BUILD=20G75 ;;
+            *) echo "::error::Unsupported iOS version: $IOS_VERSION"; exit 1 ;;
+          esac
+
+          {
+            echo "OPTION_NUM=$OPTION_NUM"
+            echo "BUILD=$BUILD"
+            echo "OUTPUT_IPSW=iPhone_4.0_64bit_${IOS_VERSION}_${BUILD}_Restore.ipsw"
+          } >> "$GITHUB_ENV"
 
       - name: Free disk space
         if: runner.environment == 'github-hosted'
@@ -71,17 +105,38 @@ jobs:
             -o iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw \
             "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw"
 
-      - name: Download iPhone 8 iOS 16.1
+      - name: Download iPhone 8 / iPad 5 IPSWs
+        env:
+          IOS_VERSION: ${{ inputs.ios_version }}
         run: |
-          curl -fL --retry 5 --retry-delay 5 \
-            -o iPhone_4.7_P3_16.1_20B82_Restore.ipsw \
-            "https://updates.cdn-apple.com/2022FallFCS/fullrestores/012-93302/55AD63F9-AC84-4990-8CD8-4025CE5454DE/iPhone_4.7_P3_16.1_20B82_Restore.ipsw"
+          set -euo pipefail
 
-      - name: Download iPad 5 iOS 16.1
-        run: |
-          curl -fL --retry 5 --retry-delay 5 \
-            -o iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw \
-            "https://updates.cdn-apple.com/2022FallFCS/fullrestores/012-93170/0E98AA01-052C-470B-9A14-7D610C1A97C6/iPad_64bit_TouchID_ASTC_16.1_20B82_Restore.ipsw"
+          # File names must match the ones build-ipsw.sh expects for the
+          # chosen version, so take the URL (and its file name) from the
+          # ipsw.me API per device instead of hardcoding them. Note the
+          # iPad 5 build can differ from the iPhone 8 build (e.g. 16.4).
+          for device in iPhone10,1 iPad6,11; do
+            url="$(python3 - "$device" "$IOS_VERSION" <<'PYEOF'
+          import json
+          import sys
+          import urllib.request
+
+          device, version = sys.argv[1], sys.argv[2]
+          with urllib.request.urlopen(
+              f"https://api.ipsw.me/v4/device/{device}?type=ipsw"
+          ) as response:
+              data = json.load(response)
+          for firmware in data["firmwares"]:
+              if firmware["version"] == version:
+                  print(firmware["url"])
+                  break
+          else:
+              sys.exit(f"no iOS {version} firmware found for {device}")
+          PYEOF
+          )"
+            echo "Downloading $url"
+            curl -fL --retry 5 --retry-delay 5 -O "$url"
+          done
 
       - name: Verify input files
         run: |
@@ -98,7 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x build-ipsw.sh
-          ./build-ipsw.sh 2>&1 | tee build.log
+          printf '%s\n' "$OPTION_NUM" | ./build-ipsw.sh 2>&1 | tee build.log
 
       - name: Verify output
         run: |
@@ -111,7 +166,7 @@ jobs:
       - name: Upload IPSW
         uses: actions/upload-artifact@v4
         with:
-          name: iPhone-SE-iOS-16.1-20B82
+          name: iPhone-SE-iOS-${{ inputs.ios_version }}-${{ env.BUILD }}
           path: |
             ${{ env.OUTPUT_IPSW }}
             ${{ env.OUTPUT_IPSW }}.sha256
