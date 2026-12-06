@@ -1,4 +1,4 @@
-name: Build iPhone SE iOS 16 IPSW
+name: Build iPhone SE iOS 16 IPSW (ARM trial)
 
 on:
   workflow_dispatch:
@@ -21,12 +21,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 180
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Resolve version
         env:
@@ -53,7 +53,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Cache build tools (bin/)
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: bin
           # setup_tools() lives in build-ipsw.sh and compiles every tool
@@ -192,7 +192,7 @@ jobs:
           cat "$OUTPUT_IPSW.sha256"
 
       - name: Upload IPSW
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: iPhone-SE-iOS-${{ inputs.ios_version }}-${{ env.IOS_BUILD }}
           path: |
@@ -204,7 +204,7 @@ jobs:
 
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-log
           path: build.log
