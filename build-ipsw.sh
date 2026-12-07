@@ -197,7 +197,8 @@ unzip $SE_IPSW -d tmp1
 python3 patchsrc/dtpatch.py tmp1/Firmware/all_flash/DeviceTree.n69uap.im4p tmp1/Firmware/all_flash/DeviceTree.n69uap.patched.im4p
 mv tmp1/Firmware/all_flash/DeviceTree.n69uap.patched.im4p tmp1/Firmware/all_flash/DeviceTree.n69uap.im4p
 unzip $IPHONE_IPSW -d tmp2
-rm -rf tmp2/$CRYPTEX_NAME_IPHONE
+# Keep tmp2/$CRYPTEX_NAME_IPHONE: the iPhone-only framework step
+# below extracts five frameworks from its dyld cache.
 mkdir -p work
 ./bin/img4 -i tmp2/Firmware/$FS_NAME_IPHONE.trustcache -o work/trustcache.raw
 curl -L -o work/template.dmg https://github.com/pwnerblu/extra-resources-ipad1/releases/download/1.0/template.dmg
@@ -277,6 +278,44 @@ sudo rsync -av cryptexApp/ rootfs16/System/Cryptexes/App
 sudo mv -v rootfs16/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld rootfs16/System/Library/Caches
 hdiutil detach cryptexOS
 hdiutil detach cryptexApp
+# ---- iPhone-only frameworks the iPad dyld cache does not carry ------------
+# The dyld cache in this build is the iPad's (moved into
+# rootfs16/System/Library/Caches above), but the rootfs is the iPhone
+# 8's, and several iPhone daemons link frameworks that exist only in
+# the iPhone's cache. With neither a cache image nor an on-disk file,
+# dyld kills them at launch ("Library missing", namespace DYLD) and
+# launchd respawns them forever: on real hardware mobilerepaird
+# (CoreRepairKit), nanoregistryd (BridgeReporting), sleepd
+# (SleepDaemon), healthrecordsd (HealthRecordsDaemon) and AegirPoster
+# (WatchFacesWallpaperSupport) looped like this, burning CPU -- the
+# whole device ran hot -- and memory (repeated JetsamEvents,
+# SpringBoard jetsammed). Extract those five frameworks from the
+# iPhone 8 System Cryptex's cache with the ipsw CLI, re-sign them
+# with ldid like the other foreign binaries in this build, and
+# install them as standalone files; their CDHashes join the trust
+# cache further below, and dyld's on-disk fallback resolves them.
+IPHONE_ONLY_FRAMEWORKS=(CoreRepairKit BridgeReporting SleepDaemon HealthRecordsDaemon WatchFacesWallpaperSupport)
+hdiutil attach tmp2/$CRYPTEX_NAME_IPHONE -mountpoint cryptexIphone
+IPSW_CLI_VERSION=3.1.759
+if [[ $(uname -m) == arm64 ]]; then IPSW_CLI_ARCH=macOS_arm64; else IPSW_CLI_ARCH=macOS_x86_64; fi
+curl -L -o work/ipsw-cli.tar.gz "https://github.com/blacktop/ipsw/releases/download/v$IPSW_CLI_VERSION/ipsw_${IPSW_CLI_VERSION}_${IPSW_CLI_ARCH}.tar.gz"
+mkdir -p work/ipsw-cli
+tar xzf work/ipsw-cli.tar.gz -C work/ipsw-cli
+for fw in "${IPHONE_ONLY_FRAMEWORKS[@]}"; do
+    rm -rf "work/fw-$fw"
+    work/ipsw-cli/ipsw dyld extract "cryptexIphone/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64" "/System/Library/PrivateFrameworks/$fw.framework/$fw" -o "work/fw-$fw" --force
+    fw_bin=$(find "work/fw-$fw" -name "$fw" -type f | head -1)
+    if [[ -z $fw_bin ]]; then
+        echo "error: ipsw dyld extract did not produce $fw" >&2
+        exit 1
+    fi
+    ./bin/ldid -S "$fw_bin"
+    sudo mkdir -p "rootfs16/System/Library/PrivateFrameworks/$fw.framework"
+    sudo cp -v "$fw_bin" "rootfs16/System/Library/PrivateFrameworks/$fw.framework/$fw"
+    sudo chmod 755 "rootfs16/System/Library/PrivateFrameworks/$fw.framework/$fw"
+    sudo chown root:wheel "rootfs16/System/Library/PrivateFrameworks/$fw.framework/$fw"
+done
+hdiutil detach cryptexIphone
 # Now, copy the H6ISP and fix Graphics.
 sudo cp -av rootfs16ipad/System/Library/PrivateFrameworks/H6ISPServices.framework rootfs16/System/Library/PrivateFrameworks
 sudo cp -av rootfs16ipad/System/Library/Extensions/AGXMetalA9.bundle rootfs16/System/Library/Extensions
@@ -355,6 +394,9 @@ fi
 # magic before handing anything over.
 : > work/trust_candidates.list
 sudo find rootfs16/System/Library/PrivateFrameworks/H6ISPServices.framework -type f >> work/trust_candidates.list
+for fw in "${IPHONE_ONLY_FRAMEWORKS[@]}"; do
+    echo "rootfs16/System/Library/PrivateFrameworks/$fw.framework/$fw" >> work/trust_candidates.list
+done
 sudo find rootfs16/System/Library/Extensions/AGXMetalA9.bundle -type f >> work/trust_candidates.list
 sudo find rootfs16 -iregex '.*n69.*' -type f >> work/trust_candidates.list
 echo rootfs16/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN >> work/trust_candidates.list

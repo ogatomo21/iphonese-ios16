@@ -29,12 +29,43 @@ property and the enabled link-state power values are the only
 device-tree inputs to exactly that reset/power path that differ
 between a working (TSMC) and a crashing (Samsung) unit.
 
-This tool rewrites ONLY those three properties of the apcie node in
-the N69u tree:
+This tool makes exactly ONE edit to the apcie node of the N69u
+tree, in place:
 
-  * adds perst-to-refclk-delay-us = 60 (same value/format as N69)
-  * adds no-phy-power-gating (empty, as in N69)
   * zeroes link-state-power (16 bytes, as in N69)
+
+Nothing else. Hardware bisection on 2026-12-07 established what
+the restore environment tolerates, and it is less than earlier
+versions of this tool assumed:
+
+  * Adding or removing a property -- perst-to-refclk-delay-us,
+    no-phy-power-gating, even an inert filler property, or a
+    remove-to-compensate pair that keeps the raw size at or below
+    stock -- makes the restore environment fail to boot at the
+    PongoOS stage already ("Failed to place device in restore
+    mode" / get-shcblock fails). The rule is structural, not
+    about content or raw size.
+  * Renaming function-debug_gpio to perst-to-refclk-delay-us in
+    place (v5: same property count, same entry sizes, same raw
+    size of 142,236 bytes) passes get-shcblock, but the FULL
+    restore then dies after SEP boot, when the device re-enters
+    restore mode ("image personalization failed"), with two
+    different shcblocks. A stock-DT control restore succeeded in
+    the same session, so the renamed tree itself breaks the real
+    (non-PongoOS) restore boot. get-shcblock passing is NOT
+    sufficient validation for a device-tree edit.
+  * Zeroing link-state-power alone passes the full restore
+    (2026-12-07) and the tethered boot, and the Wi-Fi panic did
+    not recur in ~40 minutes of uptime (USB unplugged for 21 of
+    them) where it previously fired within 5-12 minutes.
+    Occasional Wi-Fi drops remain, so perst may still matter for
+    full stability -- but no restore-safe way to add it is known,
+    and neither structural edits nor the rename may be
+    reintroduced without a new full-restore bisection.
+
+An input tree that already carries perst-to-refclk-delay-us or
+no-phy-power-gating was touched by a broken earlier version of
+this tool and is rejected -- start from a stock tree.
 
 Everything else -- including the SoC-specific `reg` ranges and the
 `compatible` string -- is preserved byte for byte. The tool refuses
@@ -73,7 +104,6 @@ import sys
 import tempfile
 
 TARGET_PATH = ("device-tree", "arm-io", "apcie")
-PERST_DELAY_US = 60
 
 
 def die(msg):
@@ -508,29 +538,34 @@ def patch_adt(adt_bytes):
         lsp.dirty = True
         changed.append("link-state-power zeroed (was %s)" % old)
 
-    if apcie.find_prop("perst-to-refclk-delay-us") is None:
-        apcie.props.append(Prop("perst-to-refclk-delay-us", 4,
-                                struct.pack("<I", PERST_DELAY_US)))
-        changed.append("perst-to-refclk-delay-us=%d added" % PERST_DELAY_US)
-
-    if apcie.find_prop("no-phy-power-gating") is None:
-        apcie.props.append(Prop("no-phy-power-gating", 0, b""))
-        changed.append("no-phy-power-gating added")
+    # Trees touched by broken earlier versions of this tool (which
+    # added properties, or renamed one) cannot be trusted to boot
+    # the restore environment; refuse them instead of trying to
+    # clean them up with yet another structural edit.
+    if apcie.find_prop("perst-to-refclk-delay-us") is not None:
+        die("apcie already carries perst-to-refclk-delay-us (added or "
+            "renamed in by a broken earlier version); start from a "
+            "stock tree")
+    if apcie.find_prop("no-phy-power-gating") is not None:
+        die("apcie already carries no-phy-power-gating (added by a "
+            "broken earlier version); start from a stock tree")
 
     if not changed:
-        print("dtpatch: apcie properties already match the N69 tree; "
+        print("dtpatch: apcie properties already in the intended state; "
               "writing an unchanged copy")
         return adt_bytes
 
     out = root.serialize()
 
+    if len(out) != len(adt_bytes):
+        die("verification failed: raw size changed (%d -> %d); only "
+            "in-place edits are allowed" % (len(adt_bytes), len(out)))
+
     # Verify: re-parse and confirm the diff is exactly the intended one.
     after = adt_map(adt_parse(out))
     if set(after) != set(before):
         die("verification failed: node set changed")
-    allowed = {"/" + "/".join(TARGET_PATH):
-               {"link-state-power", "perst-to-refclk-delay-us",
-                "no-phy-power-gating"}}
+    allowed = {"/" + "/".join(TARGET_PATH): {"link-state-power"}}
     for path, props in before.items():
         for name, val in props.items():
             if after[path].get(name) != val and name not in allowed.get(path, set()):
@@ -543,23 +578,29 @@ def patch_adt(adt_bytes):
 
     for line in changed:
         print("dtpatch: apcie: %s" % line)
+    print("dtpatch: ADT raw size %d -> %d (%+d bytes)"
+          % (len(adt_bytes), len(out), len(out) - len(adt_bytes)))
     return out
 
 
 def main(argv):
-    if len(argv) != 3:
-        sys.stderr.write("Usage: %s <input.im4p> <output.im4p>\n" % argv[0])
+    # --lsp-only is accepted for compatibility; zeroing
+    # link-state-power is the only edit this tool makes now.
+    args = [a for a in argv[1:] if a != "--lsp-only"]
+    if len(args) != 2:
+        sys.stderr.write("Usage: %s [--lsp-only] <input.im4p> <output.im4p>\n"
+                         % argv[0])
         return 2
-    with open(argv[1], "rb") as f:
+    with open(args[0], "rb") as f:
         im4p = f.read()
     elements, payload = im4p_unwrap(im4p)
     adt = lzfse_decompress(payload)
     patched = patch_adt(adt)
     if patched == adt:
         # Already patched (or nothing to do): write an unchanged copy.
-        with open(argv[2], "wb") as f:
+        with open(args[1], "wb") as f:
             f.write(im4p)
-        print("dtpatch: wrote %s (%d bytes, unchanged)" % (argv[2], len(im4p)))
+        print("dtpatch: wrote %s (%d bytes, unchanged)" % (args[1], len(im4p)))
         return 0
     new_payload = rebuild_payload(payload, adt, patched)
     # Round-trip check of the compression backend before writing anything.
@@ -577,10 +618,10 @@ def main(argv):
         if os_ + ol <= _first_diff(adt, patched) and oc != nc:
             die("unchanged block at raw %d was re-encoded" % os_)
     out = im4p_wrap(elements, new_payload)
-    with open(argv[2], "wb") as f:
+    with open(args[1], "wb") as f:
         f.write(out)
     print("dtpatch: wrote %s (%d bytes, was %d; %d LZFSE blocks)"
-          % (argv[2], len(out), len(im4p), len(new_blocks)))
+          % (args[1], len(out), len(im4p), len(new_blocks)))
     return 0
 
 
