@@ -674,6 +674,22 @@ static void radio(Image im){
  if(target(u32(prof+8),va(prof+8))!=va(prof+20))die("J72s profile branch mismatch");
  uint64_t globals=page(u32(site),va(site));size_t refs[]={site+8,site+16,prof,prof+12,prof+24,prof+36};
  for(size_t i=0;i<N(refs);i++)if(page(u32(refs[i]),va(refs[i]))!=globals)die("radio profile globals mismatch");
+ /* Prefer the real D20AP (iPhone 8, Qualcomm) profile over the Wi-Fi-only
+  * J72s one where that writer has been reviewed (16.5 layout, also used by
+  * 16.6): product62/radio5/vendor1 keeps the cellular stack enabled, while
+  * the J72s values make the device look like a Wi-Fi-only iPad to
+  * CommCenter. Other layouts keep the J72s behaviour until their D20
+  * writer has been reviewed the same way. */
+ int d20=0;
+ if(layout==4){
+  size_t cand=match(im,d20_16_5_sig,N(d20_16_5_sig),"D20 profile");
+  if(target(u32(cand+8),va(cand+8))!=va(cand+32))die("D20 profile branch mismatch");
+  size_t drefs[]={cand,cand+12,cand+24,cand+36};
+  for(size_t i=0;i<N(drefs);i++)if(page(u32(drefs[i]),va(drefs[i]))!=globals)die("D20 profile globals mismatch");
+  if(u32(cand+44)!=0xb90d3509u||u32(cand+52)!=0x52800029u)die("D20 profile store mismatch");
+  if(target(u32(cand+56),va(cand+56))!=target(u32(prof+40),va(prof+40)))die("D20 profile vendor store mismatch");
+  prof=cand;d20=1;
+ }
  size_t cave=0,first=im.code;
  /* Header-to-first-section padding in this image only. Verify every section
   * starts after the candidate and does not occupy the 48-byte stub. */
@@ -689,7 +705,7 @@ static void radio(Image im){
  stub[2]=branch(cv+8,cv+40,1);stub[6]=branch(cv+24,pv,0);stub[9]=branch(cv+36,pv,0);
  stub[10]=0x90000009u|((v&3)<<29)|((v>>2)<<5);stub[11]=branch(cv+44,sv+4,-1);
  for(size_t i=0;i<N(stub);i++)edit(cave+i*4,stub[i]);edit(site,branch(sv,cv,-1));
- printf("Telephony: N69AP/N69uAP -> J72s product57/radio1/vendor1; fallback +0x%zx, stub +0x%zx\n",site,cave);
+ printf("Telephony: N69AP/N69uAP -> %s; fallback +0x%zx, stub +0x%zx\n",d20?"D20 product62/radio5/vendor1":"J72s product57/radio1/vendor1",site,cave);
 }
 
 /* The model getter lives in the matching .05/.07 telephony subcache. Resolve its model structure from a read-only
